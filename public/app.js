@@ -1,6 +1,6 @@
-import { S, GROUND, OBJ, COLORS, person, animal } from './sprites.js';
+import { S, GROUND, OBJ, COLORS, FOE, ICON, person, animal } from './sprites.js';
 
-const VERSION = { n: 1, note: 'первый этап: карта, стройка, колонисты' };
+const VERSION = { n: 3, note: 'бой, оборона, события, погода' };
 const $ = (id) => document.getElementById(id);
 const el = (tag, text, cls) => {
   const e = document.createElement(tag);
@@ -11,22 +11,21 @@ const el = (tag, text, cls) => {
 
 // вкладки нижнего меню и их инструменты
 const TABS = {
-  'Приказы': [['select', 'Выбор', ''], ['mark', 'Добыть или снести', ''], ['hunt', 'Охота', ''], ['cancel', 'Отменить', '']],
-  'Постройки': [['wall', 'Стена', '4 дерева'], ['swall', 'Каменная стена', '4 камня'], ['door', 'Дверь', '6 дерева'], ['floor', 'Пол', '1 дерево'], ['torch', 'Факел', '3 дерева']],
-  'Мебель': [['bed', 'Кровать', '15 дерева'], ['table', 'Стол', '12 дерева'], ['game', 'Досуг', '10 дерева, 2 металла']],
+  'Приказы': [['select', 'Выбор', ''], ['mark', 'Добыть или снести', ''], ['hunt', 'Охота', ''], ['cancel', 'Отменить', ''], ['draft', 'Все в бой', ''], ['undraft', 'Отбой', '']],
+  'Постройки': [['wall', 'Стена', '4 дерева'], ['swall', 'Каменная стена', '4 камня'], ['door', 'Дверь', '6 дерева'], ['floor', 'Пол', '1 дерево'], ['torch', 'Факел', '3 дерева'],
+    ['bed', 'Кровать', '15 дерева'], ['table', 'Стол', '12 дерева'], ['game', 'Досуг', '10 дерева, 2 металла'], ['workshop', 'Мастерская', '20 дерева, 10 камня']],
   'Еда': [['farm', 'Грядка', 'бесплатно'], ['stove', 'Плита', '15 камня, 5 металла']],
+  'Оборона': [['sandbag', 'Укрытие', '3 камня'], ['trap', 'Ловушка', '8 дерева'], ['mine_', 'Мина', '8 металла'], ['turret', 'Турель', '25 металла, 10 камня'], ['cannon', 'Пушка', '40 металла, 30 камня']],
+  'Оружие': [],
   'Работа': [],
+  'Фракции': [],
 };
-const HINTS = {
-  select: '',
-  mark: 'Выделите деревья, камни, кусты или свои постройки',
-  hunt: 'Выделите зверей', cancel: 'Выделите задания, которые не нужны',
-};
-const WORKS = { build: 'Стройка', chop: 'Рубка', mine: 'Копка', farm: 'Сбор', cook: 'Готовка', hunt: 'Охота' };
+const WORKS = { build: 'Стройка', chop: 'Рубка', mine: 'Копка', farm: 'Урожай', cook: 'Готовка', hunt: 'Охота', craft: 'Ремесло' };
+const SKILLS = { ...WORKS, fight: 'Бой' };
 
 let ws, me = 0, st = null, W = 0, H = 0, names = [];
 let terrain, objects, owner;
-let tool = 'select', sel = null, drag = null, pan = null;
+let tool = 'select', sel = null, group = new Set(), cardTab = 'Персона', drag = null, pan = null;
 const cam = { x: 80, y: 80, z: 2 };
 const keys = new Set();
 const cv = $('view'), g = cv.getContext('2d');
@@ -63,7 +62,7 @@ function handle(m) {
     try { sessionStorage.setItem('piski', JSON.stringify(m)); } catch { /* без сохранения */ }
   } else if (m.t === 'err') {
     toast(m.text);
-    if (m.text === 'Комната не найдена' && $('lobby').hidden) sessionStorage.removeItem('piski');
+    if (m.text === 'Комната не найдена') { sessionStorage.removeItem('piski'); if (terrain) location.reload(); }
   } else if (m.t === 'lobby') {
     $('lobby').hidden = false;
     $('roomcode').textContent = m.code;
@@ -72,8 +71,8 @@ function handle(m) {
       li.style.color = COLORS[i];
       return li;
     }));
-    $('start').hidden = m.me !== 0;
-    $('wait').hidden = m.me === 0;
+    $('start').hidden = m.me !== m.host;
+    $('wait').hidden = m.me === m.host;
   } else if (m.t === 'start') {
     ({ W, H, me, names } = m);
     terrain = new Int8Array(W * H).fill(-1);
@@ -107,18 +106,25 @@ let tab = null;
 function setTool(t) {
   tool = t;
   for (const b of $('tools').children) b.classList.toggle('on', b.dataset.t === t);
-  $('hint').textContent = HINTS[t] ?? 'Выделите место для постройки. Esc: отмена';
 }
 function openTab(name) {
   tab = tab === name ? null : name;
   for (const b of $('tabs').children) b.classList.toggle('on', b.textContent === tab);
   $('panel').hidden = !tab;
   $('work').hidden = tab !== 'Работа';
+  $('list').hidden = tab !== 'Оружие' && tab !== 'Фракции';
+  listKey = '';
   $('tools').replaceChildren(...(TABS[tab] || []).map(([id, label, cost]) => {
     const b = el('button', label);
     b.dataset.t = id;
     if (cost) b.append(el('small', cost));
-    b.onclick = () => setTool(id);
+    b.onclick = () => {
+      if (id === 'draft' || id === 'undraft') {
+        const ids = st.mine.map((p) => p.id);
+        send({ t: 'draft', ids, on: id === 'draft' });
+        group = new Set(id === 'draft' ? ids : []);
+      } else setTool(id);
+    };
     return b;
   }));
   setTool('select');
@@ -130,21 +136,63 @@ for (const name of Object.keys(TABS)) {
   $('tabs').append(b);
 }
 
-const RES = [['wood', 'Дерево', '#8a5f38'], ['stone', 'Камень', '#8d877d'], ['metal', 'Металл', '#9fb4c8'], ['raw', 'Сырая еда', '#c4455a'], ['meal', 'Блюда', '#e0b23c']];
+const RES = [['wood', 'Дерево'], ['stone', 'Камень'], ['metal', 'Металл'], ['raw', 'Сырая еда'], ['meal', 'Блюда'], ['coins', 'Монеты']];
+const ICONS = Object.fromEntries(RES.map(([k]) => [k, ICON[k].toDataURL()]));
 const color = (v) => (v < 25 ? '#e0524d' : v < 50 ? '#e0b23c' : '#57b560');
+const ORD = ['', 'Первый', 'Второй', 'Третий', 'Четвёртый', 'Пятый', 'Шестой', 'Седьмой', 'Восьмой', 'Девятый', 'Десятый'];
+const SEASON_OF = { 'Весна': 'весны', 'Лето': 'лета', 'Осень': 'осени', 'Зима': 'зимы' };
+
+// тревоги справа, как в RimWorld: красные — срочные; нажатие показывает, о ком речь
+function alerts() {
+  const out = [];
+  const add = (text, bad, who) => out.push({ text, bad, who });
+  const people = st.mine.filter((p) => p.state !== 'в плену');
+  if (st.foes.length) add('Враги рядом', true, st.foes[0]);
+  for (const w of st.wars) if (w.in > 0) add(`${names[w.id]} нападёт через ${w.in} с`, true);
+  else if (w.in === 0) add(`Война: ${names[w.id]}`, true);
+  for (const p of people) if (p.downed) add(`${p.name} ранен и лежит`, true, p);
+  for (const p of people) if (p.state === 'нервный срыв') add(`${p.name}: нервный срыв`, true, p);
+  for (const p of people) if (p.food < 10) add(`${p.name} голодает`, true, p);
+  if (st.stock.meal + st.stock.raw < people.length * 2) add('Мало еды', false);
+  let beds = 0;
+  for (let i = 0; i < W * H; i++) if (objects[i] === 13 && owner[i] === me) beds++;
+  if (beds < people.length) add('Нужны кровати', false);
+  const idle = people.filter((p) => p.state === 'свободен');
+  if (idle.length) add(`Без дела: ${idle.length}`, false, idle[0]);
+  if (people.some((p) => p.sick)) add('Болезнь', false, people.find((p) => p.sick));
+  if (st.offers.length) add(`Караван ещё ${st.caravan} с`, false);
+  const key = JSON.stringify(out.map((a) => [a.text, a.bad]));
+  if (key === alertKey) return;
+  alertKey = key;
+  $('alerts').replaceChildren(...out.map((a) => {
+    const d = el('div', a.text, a.bad ? 'bad' : '');
+    d.onclick = () => {
+      if (a.who) { cam.x = a.who.x; cam.y = a.who.y; }
+      if (a.text.includes('нападёт') || a.text.startsWith('Война') || a.text.startsWith('Караван')) openTab('Фракции');
+    };
+    return d;
+  }));
+}
+let alertKey = '';
+let lastLog = 0;
 
 // кнопки создаются один раз, потом обновляется только содержимое, чтобы нажатия не терялись
 const faces = new Map();
 function hud() {
   const t = Math.floor(st.time);
-  $('clock').textContent = `День ${st.day}, ${st.season}, ${st.night ? 'ночь' : 'день'}\nПартия идёт ${Math.floor(t / 60)}:${String(t % 60).padStart(2, '0')}`;
-  $('stock').replaceChildren(...RES.map(([k, label, c]) => {
-    const row = el('div', null, 'res'), icon = el('i');
-    icon.style.background = c;
-    row.append(icon, el('span', `${label}: ${st.stock[k]}`));
+  const left = Math.max(0, 3600 - t);
+  $('clock').textContent = [`Снаружи ${st.temp > 0 ? '+' : ''}${st.temp}°`, st.weather, `${st.hour}ч`, `${ORD[st.day]} день ${SEASON_OF[st.season]}`, `До конца партии ${Math.floor(left / 60)}:${String(left % 60).padStart(2, '0')}`].join('\n');
+  if (!$('stock').children.length) $('stock').replaceChildren(...RES.map(([k, label]) => {
+    const row = el('div', null, 'res'), icon = el('img');
+    icon.src = ICONS[k];
+    icon.alt = '';
+    row.title = label;
+    row.append(icon, el('span'));
     return row;
   }));
-  $('pause').textContent = st.paused ? `Пауза ${st.paused} с` : st.votes ? `Пауза: голосов ${st.votes}` : 'Пауза';
+  RES.forEach(([k], n) => ($('stock').children[n].lastChild.textContent = st.stock[k]));
+  $('pause').classList.toggle('on', !!st.paused);
+  $('pause').lastChild.textContent = st.paused ? `${st.paused} с` : st.votes ? `голосов: ${st.votes}` : '';
   for (const [id, b] of faces) if (!st.mine.some((p) => p.id === id)) { b.remove(); faces.delete(id); }
   for (const p of st.mine) {
     let b = faces.get(p.id);
@@ -155,11 +203,16 @@ function hud() {
       face.getContext('2d').drawImage(person(me, p.id), 0, 0);
       track.append(el('b'));
       b.append(face, el('span', p.name), track);
-      b.onclick = () => { sel = p.id; const q = st.mine.find((k) => k.id === p.id); cam.x = q.x; cam.y = q.y; setTool('select'); card(); };
+      b.onclick = (e) => {
+        if (e.shiftKey) { group.add(p.id); return; }
+        group = new Set([p.id]); sel = p.id; const q = st.mine.find((k) => k.id === p.id); cam.x = q.x; cam.y = q.y;
+        if (tab) openTab(tab); else { setTool('select'); card(); }
+      };
       $('people').append(b);
       faces.set(p.id, b);
     }
-    b.classList.toggle('on', sel === p.id);
+    b.classList.toggle('on', group.has(p.id));
+    b.classList.toggle('drafted', p.drafted);
     b.title = `${p.name}: ${p.state}`;
     const fill = b.querySelector('b');
     fill.style.width = `${p.mood}%`;
@@ -167,32 +220,96 @@ function hud() {
   }
   card();
   workTable();
-  $('log').replaceChildren(...st.log.map((l) => el('div', l.text)));
+  lists();
+  alerts();
+  // новые сообщения всплывают слева и тают
+  for (const l of st.log) {
+    if (l.n <= lastLog) continue;
+    lastLog = l.n;
+    $('log').append(el('div', l.text));
+  }
+  while ($('log').children.length > 6) $('log').firstChild.remove();
   drawMini();
 }
 
-let cardFor = null;
+// карточка колониста: три вкладки
+let cardKey = '';
+function bar(label, v) {
+  const row = el('div', null, 'bar'), track = el('i'), fill = el('b');
+  fill.style.width = `${v}%`;
+  fill.style.background = color(v);
+  track.append(fill);
+  row.append(el('span', label), track);
+  return row;
+}
+const line = (a, b) => { const d = el('div', null, 'line'); d.append(el('span', a), el('span', b)); return d; };
+
 function card() {
   const p = st?.mine.find((q) => q.id === sel);
   const box = $('card');
   box.hidden = !p || !!tab;
-  if (!p) { cardFor = null; return; }
-  if (cardFor !== p.id) {
-    cardFor = p.id;
-    box.replaceChildren(el('h3', p.name), el('div', `${p.past}, ${p.trait}`), el('div', null, 'state'));
-    for (const [k, label] of [['hp', 'Здоровье'], ['food', 'Сытость'], ['rest', 'Бодрость'], ['fun', 'Досуг'], ['comfort', 'Комфорт'], ['mood', 'Настроение']]) {
-      const row = el('div', null, 'bar'), track = el('i'), fill = el('b');
-      fill.dataset.need = k;
-      track.append(fill);
-      row.append(el('span', label), track);
-      box.append(row);
+  if (!p) { cardKey = ''; return; }
+  if (cardKey !== `${p.id}`) {
+    cardKey = `${p.id}`;
+    const nav = el('div', null, 'cardtabs'), draft = el('button', null, 'draft');
+    for (const name of ['Персона', 'Нужды', 'Здоровье']) {
+      const b = el('button', name);
+      b.onclick = () => { cardTab = name; card(); };
+      nav.append(b);
     }
-    box.append(el('small', 'Правая кнопка: идти сюда'));
+    draft.onclick = () => {
+      const q = st.mine.find((x) => x.id === sel);
+      if (q) send({ t: 'draft', ids: [...group], on: !q.drafted });
+    };
+    box.replaceChildren(el('h3', p.name), nav, el('div', null, 'body'), draft);
   }
-  box.querySelector('.state').textContent = `Сейчас: ${p.state}`;
-  for (const f of box.querySelectorAll('[data-need]')) {
-    f.style.width = `${p[f.dataset.need]}%`;
-    f.style.background = color(p[f.dataset.need]);
+  for (const b of box.querySelectorAll('.cardtabs button')) b.classList.toggle('on', b.textContent === cardTab);
+  box.querySelector('.draft').textContent = p.drafted ? 'Отбой' : 'В бой';
+  const body = box.querySelector('.body');
+  if (cardTab === 'Персона') {
+    body.replaceChildren(el('div', p.past), line('Черта', p.trait), line('Оружие', p.weapon), line('Занятие', p.state),
+      ...Object.entries(SKILLS).map(([k, label]) => line(label, p.skills[k])));
+  } else if (cardTab === 'Нужды') {
+    body.replaceChildren(bar('Сытость', p.food), bar('Бодрость', p.rest), bar('Досуг', p.fun), bar('Комфорт', p.comfort), bar('Настроение', p.mood));
+  } else {
+    const wounds = p.injuries.map(([part, left]) => line(`Ранение: ${part}`, `${left} с`));
+    if (p.sick) wounds.push(el('div', 'Болезнь'));
+    if (p.downed) wounds.push(el('div', 'Без сознания'));
+    body.replaceChildren(bar('Здоровье', p.hp), ...(wounds.length ? wounds : [el('div', 'Травм нет')]));
+  }
+}
+
+// оружие, войны и торговля; перерисовываются только при изменениях
+let listKey = '';
+const CRAFTS = [['spear', 'Копьё', '10 дерева'], ['bow', 'Лук', '15 дерева'], ['rifle', 'Винтовка', '20 металла, 5 дерева']];
+function entry(label, button, onclick) {
+  const row = el('div', null, 'entry');
+  row.append(el('span', label));
+  if (button) { const b = el('button', button); b.onclick = onclick; row.append(b); }
+  return row;
+}
+function lists() {
+  if (tab !== 'Оружие' && tab !== 'Фракции') return;
+  const key = JSON.stringify(tab === 'Оружие' ? [st.crafts, st.weapons] : [st.wars, st.offers, st.caravan]);
+  if (key === listKey) return;
+  listKey = key;
+  if (tab === 'Оружие') {
+    $('list').replaceChildren(
+      ...CRAFTS.map(([kind, label, cost]) => entry(`${label}: ${cost}`, 'Сделать', () => send({ t: 'craft', kind }))),
+      entry(`Очередь: ${st.crafts.join(', ') || 'пусто'}`, st.crafts.length ? 'Убрать' : null, () => send({ t: 'uncraft' })),
+      entry(`На складе: ${st.weapons.join(', ') || 'пусто'}`));
+  } else {
+    $('list').replaceChildren(
+      ...st.wars.map((w) => {
+        const row = entry(`${names[w.id]}: ${w.in < 0 ? 'мир' : w.in ? `война через ${w.in} с` : 'война'}`, w.in < 0 ? 'Напасть' : null, (e) => {
+          if (e.target.textContent !== 'Точно?') return void (e.target.textContent = 'Точно?');
+          send({ t: 'war', target: w.id });
+        });
+        row.style.color = COLORS[w.id];
+        return row;
+      }),
+      ...(st.offers.length ? [entry(`Караван уйдёт через ${st.caravan} с`)] : []),
+      ...st.offers.map((text, offer) => entry(text, 'Сделка', () => send({ t: 'trade', offer }))));
   }
 }
 
@@ -204,7 +321,7 @@ function workTable() {
   if (key !== workFor) {
     workFor = key;
     const head = el('tr');
-    head.append(el('th', '1 важнее, 3 в конце'), ...Object.values(WORKS).map((w) => el('th', w)));
+    head.append(el('th', ''), ...Object.values(WORKS).map((w) => el('th', w)));
     table.replaceChildren(head, ...st.mine.map((p) => {
       const tr = el('tr');
       tr.append(el('td', p.name), ...Object.keys(WORKS).map((k) => {
@@ -273,7 +390,7 @@ function frame(now) {
     const o = objects[i];
     if (!o) continue;
     draw(OBJ[o], x, y);
-    if (owner[i] >= 0 && (o === 11 || o === 13)) {
+    if (owner[i] >= 0 && (o === 11 || o === 13 || o === 23 || o === 24)) {
       const [sx, sy] = toScreen(x - 0.5, y - 0.5);
       g.fillStyle = COLORS[owner[i]];
       g.fillRect(sx, sy + s - cam.z * 2, s, cam.z * 2);
@@ -282,9 +399,10 @@ function frame(now) {
   if (st) {
     for (const [i, type, kind] of st.jobs) {
       const [sx, sy] = toScreen((i % W) - 0.5, Math.floor(i / W) - 0.5);
+      if (type === 'harvest') continue;
       if (type === 'build') {
         g.globalAlpha = 0.45;
-        g.drawImage(OBJ[{ wall: 10, swall: 10, door: 11, floor: 12, bed: 13, table: 14, stove: 15, farm: 16, game: 17, torch: 18 }[kind]], sx, sy, s, s);
+        g.drawImage(OBJ[{ wall: 10, swall: 10, door: 11, floor: 12, bed: 13, table: 14, stove: 15, farm: 16, game: 17, torch: 18, workshop: 25, harvest: 26, sandbag: 20, trap: 21, mine_: 22, turret: 23, cannon: 24 }[kind]], sx, sy, s, s);
         g.globalAlpha = 1;
         g.strokeStyle = '#8fd0ff';
       } else g.strokeStyle = type === 'remove' ? '#ff7a70' : '#ffd860';
@@ -298,14 +416,36 @@ function frame(now) {
     g.font = '12px system-ui';
     const people = [...st.mine.map((p) => ({ ...p, c: me })), ...st.others];
     for (const p of people) {
-      draw(person(p.c, p.id), p.x, p.y);
+      if (p.downed) {
+        const [hx, hy] = toScreen(p.x, p.y);
+        g.save(); g.translate(hx, hy); g.rotate(Math.PI / 2); g.drawImage(person(p.c, p.id), -s / 2, -s / 2, s, s); g.restore();
+      } else draw(person(p.c, p.id), p.x, p.y);
       const [sx, sy] = toScreen(p.x, p.y - 0.6);
       g.fillStyle = '#000a';
       g.fillText(p.name, sx + 1, sy + 1);
       g.fillStyle = p.c === me ? '#fff' : COLORS[p.c];
       g.fillText(p.name, sx, sy);
-      if (p.id === sel) { const [a, b] = toScreen(p.x - 0.5, p.y - 0.5); g.strokeStyle = '#fff'; g.strokeRect(a, b, s, s); }
+      if (p.c === me && group.has(p.id)) { const [a, b] = toScreen(p.x - 0.5, p.y - 0.5); g.strokeStyle = '#fff'; g.strokeRect(a, b, s, s); }
     }
+    for (const f of st.foes) {
+      draw(FOE[f.kind], f.x, f.y);
+      const [sx, sy] = toScreen(f.x - 0.4, f.y - 0.65);
+      g.fillStyle = '#000a'; g.fillRect(sx, sy, s * 0.8, 3);
+      g.fillStyle = '#e0524d'; g.fillRect(sx, sy, (s * 0.8 * f.hp) / 100, 3);
+    }
+    g.strokeStyle = '#ffe9a0';
+    g.lineWidth = 2;
+    for (const [x1, y1, x2, y2] of st.shots) { g.beginPath(); g.moveTo(...toScreen(x1, y1)); g.lineTo(...toScreen(x2, y2)); g.stroke(); }
+    g.lineWidth = 1;
+    if (st.sky === 'rain' || st.sky === 'storm' || st.sky === 'snow') {
+      const snow = st.sky === 'snow';
+      g.fillStyle = snow ? '#ffffffcc' : '#a8c4e899';
+      for (let k = 0; k < 160; k++) {
+        const x = (k * 97 + now * (snow ? 0.02 : 0.25)) % cv.width, y = (k * 211 + now * (snow ? 0.05 : 0.9)) % cv.height;
+        g.fillRect(x, y, snow ? 3 : 1, snow ? 3 : 8);
+      }
+    }
+    if (st.sky === 'fog') { g.fillStyle = 'rgba(200,205,210,.18)'; g.fillRect(0, 0, cv.width, cv.height); }
     if (st.night) { g.fillStyle = 'rgba(10,16,50,.35)'; g.fillRect(0, 0, cv.width, cv.height); }
   }
   if (drag) {
@@ -315,23 +455,28 @@ function frame(now) {
   }
   g.textAlign = 'left';
   g.fillStyle = '#fff8';
-  g.fillText(`v${VERSION.n}: ${VERSION.note}`, 8, 140);
+  g.fillText(`v${VERSION.n}`, 8, cv.height - 46);
 }
 requestAnimationFrame(frame);
 
 const MINI = ['#5d8c46', '#46703a', '#8d7350', '#d8e0e6', '#cdb67c', '#3a6ea5', '#5a5650'];
+const HEX = (h) => [1, 3, 5].map((k) => parseInt(h.slice(k, k + 2), 16));
+const MINI_RGB = MINI.map(HEX), COLOR_RGB = COLORS.map(HEX);
+let miniImg;
 function drawMini() {
-  mg.fillStyle = '#0b0c0f';
-  mg.fillRect(0, 0, W, H);
+  miniImg ??= mg.createImageData(W, H);
+  const d = miniImg.data;
   for (let i = 0; i < W * H; i++) {
-    if (terrain[i] < 0) continue;
-    mg.fillStyle = owner[i] >= 0 ? COLORS[owner[i]] : MINI[terrain[i]];
-    mg.fillRect(i % W, (i / W) | 0, 1, 1);
+    const rgb = terrain[i] < 0 ? [11, 12, 15] : owner[i] >= 0 ? COLOR_RGB[owner[i]] : MINI_RGB[terrain[i]];
+    d[i * 4] = rgb[0]; d[i * 4 + 1] = rgb[1]; d[i * 4 + 2] = rgb[2]; d[i * 4 + 3] = 255;
   }
+  mg.putImageData(miniImg, 0, 0);
   for (const p of [...st.mine.map((q) => ({ ...q, c: me })), ...st.others]) {
     mg.fillStyle = p.c === me ? '#fff' : COLORS[p.c];
     mg.fillRect(p.x - 1, p.y - 1, 3, 3);
   }
+  mg.fillStyle = '#e0524d';
+  for (const f of st.foes) mg.fillRect(f.x - 1, f.y - 1, 3, 3);
 }
 mini.onpointerdown = (e) => {
   const r = mini.getBoundingClientRect();
@@ -345,12 +490,7 @@ cv.onpointerdown = (e) => {
   cv.setPointerCapture(e.pointerId);
   if (e.button !== 0) { pan = { x: e.clientX, y: e.clientY, moved: false }; return; }
   const cell = cellAt(e.clientX, e.clientY);
-  if (tool === 'select') {
-    const [x, y] = toWorld(e.clientX, e.clientY);
-    const p = st?.mine.find((q) => Math.abs(q.x - x) < 0.7 && Math.abs(q.y - y) < 0.7);
-    sel = p ? p.id : null;
-    if (st) hud();
-  } else drag = { a: cell, b: cell };
+  drag = { a: cell, b: cell, at: toWorld(e.clientX, e.clientY), add: e.shiftKey };
 };
 cv.onpointermove = (e) => {
   if (pan) {
@@ -362,20 +502,42 @@ cv.onpointermove = (e) => {
   }
   if (drag) drag.b = cellAt(e.clientX, e.clientY);
 };
+// правая кнопка по врагу или чужой постройке: атаковать, иначе идти
+function command(e) {
+  const [wx, wy] = toWorld(e.clientX, e.clientY);
+  const [x, y] = cellAt(e.clientX, e.clientY);
+  const squad = st.mine.filter((p) => group.has(p.id));
+  if (!squad.length) return setTool('select');
+  const near = (u) => Math.abs(u.x - wx) < 0.8 && Math.abs(u.y - wy) < 0.8;
+  const enemy = st.foes.find(near) || st.others.find(near);
+  const at = y * W + x;
+  const drafted = squad.filter((p) => p.drafted).map((p) => p.id);
+  if (drafted.length && enemy) return send({ t: 'attack', ids: drafted, unit: enemy.id });
+  if (drafted.length && owner[at] >= 0 && owner[at] !== me) return send({ t: 'attack', ids: drafted, cell: at });
+  squad.forEach((p, i) => send({ t: 'move', id: p.id, to: at + (i % 3) + Math.floor(i / 3) * W }));
+}
 cv.onpointerup = (e) => {
   if (pan) {
-    if (!pan.moved) {
-      const [x, y] = cellAt(e.clientX, e.clientY);
-      if (sel) send({ t: 'move', id: sel, to: y * W + x });
-      else setTool('select');
-    }
+    if (!pan.moved && st) command(e);
     pan = null;
     return;
   }
   if (!drag) return;
-  const cells = area(drag.a, drag.b);
+  const { a, b, at, add } = drag;
   drag = null;
-  if (cells.length > 400) return toast('Слишком большая область, не больше 400 клеток');
+  if (tool === 'select') {
+    if (!st) return;
+    const [wx, wy] = toWorld(e.clientX, e.clientY);
+    const inBox = (p) => p.x >= Math.min(at[0], wx) - 0.6 && p.x <= Math.max(at[0], wx) + 0.6 && p.y >= Math.min(at[1], wy) - 0.6 && p.y <= Math.max(at[1], wy) + 0.6;
+    const found = st.mine.filter(inBox).map((p) => p.id);
+    group = new Set(add ? [...group, ...found] : found);
+    sel = found[0] ?? null;
+    if (found.length && tab === 'Приказы') openTab(tab);
+    hud();
+    return;
+  }
+  const cells = area(a, b);
+  if (cells.length > 400) return toast('Слишком большая область');
   if (['mark', 'hunt', 'cancel'].includes(tool)) send({ t: tool, cells });
   else send({ t: 'build', kind: tool, cells });
 };
@@ -383,7 +545,12 @@ cv.onwheel = (e) => { cam.z = Math.max(1, Math.min(4, cam.z * (e.deltaY < 0 ? 1.
 addEventListener('keydown', (e) => {
   if (e.target.tagName === 'INPUT') return;
   keys.add(e.code);
-  if (e.code === 'Escape') { sel = null; if (tab) openTab(tab); else if (st) { setTool('select'); hud(); } }
+  if (e.code === 'KeyR' && st && group.size) {
+    const any = st.mine.some((p) => group.has(p.id) && !p.drafted);
+    send({ t: 'draft', ids: [...group], on: any });
+  }
+  if (e.code === 'Space') { e.preventDefault(); send({ t: 'pause' }); }
+  if (e.code === 'Escape') { sel = null; group.clear(); if (tab) openTab(tab); else if (st) { setTool('select'); hud(); } }
 });
 addEventListener('keyup', (e) => keys.delete(e.code));
 addEventListener('blur', () => keys.clear());

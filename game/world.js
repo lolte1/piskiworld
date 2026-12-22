@@ -2,7 +2,7 @@
 export const W = 160, H = 160;
 export const T = { GRASS: 0, FOREST: 1, DIRT: 2, SNOW: 3, SAND: 4, WATER: 5, MOUNTAIN: 6 };
 // объекты на клетке
-export const O = { NONE: 0, TREE: 1, BUSH: 2, ROCK: 3, ORE: 4, BUSH_EMPTY: 5, WALL: 10, DOOR: 11, FLOOR: 12, BED: 13, TABLE: 14, STOVE: 15, FARM: 16, GAME: 17, TORCH: 18 };
+export const O = { NONE: 0, TREE: 1, BUSH: 2, ROCK: 3, ORE: 4, BUSH_EMPTY: 5, WALL: 10, DOOR: 11, FLOOR: 12, BED: 13, TABLE: 14, STOVE: 15, FARM: 16, GAME: 17, TORCH: 18, SWALL: 19, SANDBAG: 20, TRAP: 21, MINE: 22, TURRET: 23, CANNON: 24, WORKSHOP: 25, CROP: 26 };
 
 export function rng(seed) {
   let a = seed >>> 0;
@@ -72,4 +72,4 @@ export function makeWorld(seed) {
   return { terrain, obj };
 }
 
-export const solid = (o) => o === O.TREE || o === O.ROCK || o === O.ORE || o === O.WALL;
+export const solid = (o) => o === O.TREE || o === O.ROCK || o === O.ORE || o === O.WALL || o === O.SWALL || o === O.TURRET || o === O.CANNON;

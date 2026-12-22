@@ -1,6 +1,7 @@
 import { S, GROUND, OBJ, COLORS, FOE, ICON, person, animal } from './sprites.js';
+import { stopMenuMusic } from './menu.js';
 
-const VERSION = { n: 3, note: 'бой, оборона, события, погода' };
+const VERSION = { n: 4, note: 'новое лобби' };
 const $ = (id) => document.getElementById(id);
 const el = (tag, text, cls) => {
   const e = document.createElement(tag);
@@ -65,12 +66,22 @@ function handle(m) {
     if (m.text === 'Комната не найдена') { sessionStorage.removeItem('piski'); if (terrain) location.reload(); }
   } else if (m.t === 'lobby') {
     $('lobby').hidden = false;
+    $('home').hidden = true;
     $('roomcode').textContent = m.code;
-    $('players').replaceChildren(...m.players.map((p, i) => {
-      const li = el('li', p.name + (p.on ? '' : ' (не в сети)'));
-      li.style.color = COLORS[i];
-      return li;
-    }));
+    const slots = [];
+    for (let i = 0; i < 8; i++) {
+      const p = m.players[i];
+      if (!p) { slots.push(el('div', 'свободно', 'slot empty')); continue; }
+      const slot = el('div', null, 'slot'), face = el('canvas');
+      face.width = face.height = 16;
+      face.getContext('2d').drawImage(person(i, i * 7 + 3), 0, 0);
+      const name = el('b', p.name);
+      name.style.color = COLORS[i];
+      slot.style.borderColor = COLORS[i];
+      slot.append(face, name, el('small', i === m.host ? 'хозяин' : p.on ? (i === m.me ? 'это вы' : 'в комнате') : 'не в сети'));
+      slots.push(slot);
+    }
+    $('players').replaceChildren(...slots);
     $('start').hidden = m.me !== m.host;
     $('wait').hidden = m.me === m.host;
   } else if (m.t === 'start') {
@@ -82,6 +93,7 @@ function handle(m) {
     cam.x = m.spawn.x; cam.y = m.spawn.y;
     $('menu').hidden = true;
     $('game').hidden = false;
+    stopMenuMusic();
     resize();
   } else if (m.t === 's') {
     st = m;
@@ -556,7 +568,12 @@ addEventListener('keyup', (e) => keys.delete(e.code));
 addEventListener('blur', () => keys.clear());
 
 // ---------- меню ----------
-const myName = () => $('name').value.trim() || 'Игрок';
+try { $('name').value = localStorage.getItem('piski-name') || ''; } catch { /* нет хранилища */ }
+const myName = () => {
+  const n = $('name').value.trim() || 'Колонист';
+  try { localStorage.setItem('piski-name', n); } catch { /* нет хранилища */ }
+  return n;
+};
 function enter(msg) {
   sessionStorage.removeItem('piski');
   if (ws) { ws.onclose = null; ws.close(); }
@@ -564,6 +581,32 @@ function enter(msg) {
 }
 $('create').onclick = () => enter({ t: 'create', name: myName() });
 $('join').onclick = () => enter({ t: 'join', code: $('code').value, name: myName() });
+$('code').onkeydown = (e) => e.key === 'Enter' && $('join').click();
 $('start').onclick = () => send({ t: 'start' });
 $('pause').onclick = () => send({ t: 'pause' });
+$('copy').onclick = () => navigator.clipboard?.writeText($('roomcode').textContent).then(() => toast('Код скопирован'), () => {});
+$('leave').onclick = () => {
+  send({ t: 'leave' });
+  sessionStorage.removeItem('piski');
+  $('lobby').hidden = true;
+  $('home').hidden = false;
+};
+
+// список комнат обновляется, пока открыто меню
+async function rooms() {
+  if (!$('home').hidden && !$('menu').hidden) {
+    try {
+      const list = await (await fetch('/api/rooms')).json();
+      $('rooms').replaceChildren(...(list.length ? list.map((r) => {
+        const b = el('button', null, 'room');
+        b.append(el('span', `${r.host}`), el('small', r.started ? 'партия идёт' : `${r.n} из 8, код ${r.code}`));
+        b.disabled = r.started || r.n >= 8;
+        b.onclick = () => enter({ t: 'join', code: r.code, name: myName() });
+        return b;
+      }) : [el('div', 'Пока никого. Создайте свою', 'none')]));
+    } catch { /* сервер недоступен, попробуем позже */ }
+  }
+  setTimeout(rooms, 3000);
+}
+rooms();
 if (saved()) connect();

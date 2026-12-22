@@ -7,17 +7,27 @@
 <link rel="stylesheet" href="/style.css">
 </head>
 <body>
-<div id="menu" class="screen">
-  <div class="box">
-    <h1>PiskiWorld</h1>
-    <label>Ваше имя <input id="name" maxlength="16"></label>
-    <button id="create">Создать комнату</button>
-    <div class="row"><input id="code" maxlength="4" placeholder="Код"><button id="join">Войти</button></div>
-    <div id="lobby" hidden>
-      <p>Код комнаты: <b id="roomcode"></b></p>
-      <ul id="players"></ul>
-      <button id="start">Начать партию</button>
-      <p id="wait" hidden>Ждём, пока создатель комнаты начнёт</p>
+<div id="menu">
+  <canvas id="bg"></canvas>
+  <button id="music" title="Музыка"><i></i><i></i><i></i></button>
+  <div class="menuwrap">
+    <h1 class="logo">PiskiWorld</h1>
+    <div class="sub">колонии, войны и прочие трагедии на чужой планете</div>
+    <div id="home" class="cols">
+      <div class="pane">
+        <label>Ваше имя<input id="name" maxlength="16" placeholder="Колонист"></label>
+        <button id="create" class="big">Создать комнату</button>
+        <div class="row"><input id="code" maxlength="4" placeholder="Код"><button id="join">Войти по коду</button></div>
+      </div>
+      <div class="pane rooms">
+        <div class="head">Комнаты</div>
+        <div id="rooms"></div>
+      </div>
+    </div>
+    <div id="lobby" class="pane" hidden>
+      <div class="head">Комната <b id="roomcode"></b><button id="copy">Копировать код</button></div>
+      <div id="players"></div>
+      <div class="row end"><button id="leave">Выйти</button><button id="start" class="big">Начать партию</button><span id="wait" hidden>Ждём, пока хозяин комнаты начнёт</span></div>
     </div>
   </div>
 </div>

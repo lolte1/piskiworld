@@ -9,7 +9,7 @@ import { WEAPONS, FOES, warKey } from './game/combat.js';
 import { OFFERS } from './game/events.js';
 
 const PORT = process.env.PORT || 3000;
-const FILES = { '/': ['index.html', 'text/html'], '/app.js': ['app.js', 'text/javascript'], '/sprites.js': ['sprites.js', 'text/javascript'], '/style.css': ['style.css', 'text/css'] };
+const FILES = { '/': ['index.html', 'text/html'], '/app.js': ['app.js', 'text/javascript'], '/menu.js': ['menu.js', 'text/javascript'], '/sprites.js': ['sprites.js', 'text/javascript'], '/style.css': ['style.css', 'text/css'] };
 const rooms = new Map();
 
 const server = http.createServer(async (req, res) => {
@@ -18,6 +18,20 @@ const server = http.createServer(async (req, res) => {
     const busy = [...rooms.values()].some((r) => r.game && !r.over && r.players.some((p) => p.ws));
     res.writeHead(200, { 'content-type': 'application/json' });
     return res.end(JSON.stringify({ busy }));
+  }
+  if (url === '/api/rooms') {
+    const list = [...rooms.values()].filter((r) => !r.over && r.players.some((p) => p.ws)).map((r) => ({
+      code: r.code, host: r.players[Math.max(0, host(r))].name, n: r.players.length, started: !!r.game,
+    }));
+    res.writeHead(200, { 'content-type': 'application/json', 'cache-control': 'no-store' });
+    return res.end(JSON.stringify(list));
+  }
+  if (url === '/music.mp3') {
+    try {
+      const body = await readFile(new URL('public/music.mp3', import.meta.url));
+      res.writeHead(200, { 'content-type': 'audio/mpeg', 'cache-control': 'max-age=86400' });
+      return res.end(body);
+    } catch { res.writeHead(404); return res.end(); }
   }
   const f = FILES[url];
   if (!f) { res.writeHead(404); return res.end(); }
@@ -165,6 +179,13 @@ wss.on('connection', (ws) => {
       }
       join(r, i);
     } else if (!room) return;
+    else if (m.t === 'leave' && !room.game) {
+      room.players.splice(me, 1);
+      if (!room.players.length) rooms.delete(room.code);
+      else lobby(room);
+      room = null; me = -1;
+      return;
+    }
     else if (m.t === 'start' && !room.game && me === host(room)) start(room);
     else if (m.t === 'pause' && room.game) {
       if (room.pause) return;

@@ -47,6 +47,22 @@ assert.equal(c.stock.stone, stone - 12);
 check(g);
 console.log('стройка со склада: OK');
 
+// материалы несут на площадку; при отмене они остаются лежать рядом
+const site = (c.spawn.y - 8) * W + c.spawn.x + 1;
+g.command(0, { t: 'build', kind: 'bed', cells: [site] });
+let saw = false;
+for (let n = 0; n < 300 && !saw; n++) { g.tick(); saw = c.colonists.some((q) => q.job?.type === 'deliver' && q.carry); }
+assert(saw, 'никто не несёт материалы');
+for (let n = 0; n < 200 && !(c.jobs.get(site)?.got?.wood >= 15); n++) g.tick();
+const woodBefore = c.stock.wood;
+g.command(0, { t: 'cancel', cells: [site] });
+const dropped = [...g.items].filter(([i, it]) => it.r === 'wood' && g.zone[i] < 0 && Math.hypot((i % W) - (site % W), ((i / W) | 0) - ((site / W) | 0)) < 4).reduce((a, [, it]) => a + it.n, 0);
+assert(dropped >= 15, `материалы пропали: ${dropped}`);
+run(g, 40);
+assert(c.stock.wood >= woodBefore + 15, 'брошенное не вернули на склад');
+check(g);
+console.log('материалы на стройку: OK');
+
 // тело хоронят в могилу
 const grave = (c.spawn.y - 5) * W + c.spawn.x - 3;
 g.command(0, { t: 'build', kind: 'grave', cells: [grave] });

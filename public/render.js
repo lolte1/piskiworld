@@ -304,9 +304,13 @@ export class Renderer {
     // подписи поверх всего
     g.font = `${Math.max(10, Math.round(5 * view.z + 2))}px system-ui`;
     g.textAlign = 'center';
-    for (const u of units) {
-      if (u.kind !== 'man') continue;
-      const x = ox + u.rx * s, y = oy + (u.ry + 0.62) * s + 8;
+    const taken = [];
+    for (const u of units.filter((q) => q.kind === 'man').sort((a, b) => a.ry - b.ry || a.rx - b.rx)) {
+      const x = ox + u.rx * s;
+      let y = oy + (u.ry + 0.62) * s + 8;
+      const w = g.measureText(u.name).width + 4, lh = Math.max(10, Math.round(5 * view.z + 2)) + 1;
+      while (taken.some((r) => Math.abs(r.x - x) < (r.w + w) / 2 && Math.abs(r.y - y) < lh)) y += lh;
+      taken.push({ x, y, w });
       g.fillStyle = '#000b'; g.fillText(u.name, x + 1, y + 1);
       g.fillStyle = u.c === ui.me ? '#ffffff' : COLORS[u.c];
       g.fillText(u.name, x, y);
@@ -405,7 +409,7 @@ export class Renderer {
 
   job(j, x, y, view, SX, SY, s, ui) {
     const g = this.g;
-    const [, type, kind, prog] = j;
+    const [, type, kind, prog, got = 1] = j;
     if (type === 'build') {
       const b = ui.builds[kind];
       const img = b?.o ? objSprite(b.o) : null;
@@ -417,7 +421,11 @@ export class Renderer {
       g.strokeStyle = 'rgba(143,208,255,.7)';
       g.lineWidth = Math.max(1, view.z * 0.6);
       g.strokeRect(SX(x) + 1, SY(y) + 1, s - 2, s - 2);
-      if (prog > 0) {
+      // жёлтая полоска — сколько материалов принесли, голубая — сколько построено
+      if (got < 1) {
+        g.fillStyle = '#000a'; g.fillRect(SX(x) + 2, SY(y) + s - 4 * view.z, s - 4, 2 * view.z);
+        g.fillStyle = '#e0b23c'; g.fillRect(SX(x) + 2, SY(y) + s - 4 * view.z, (s - 4) * got, 2 * view.z);
+      } else if (prog > 0) {
         g.fillStyle = '#000a'; g.fillRect(SX(x) + 2, SY(y) + s - 4 * view.z, s - 4, 2 * view.z);
         g.fillStyle = '#8fd0ff'; g.fillRect(SX(x) + 2, SY(y) + s - 4 * view.z, (s - 4) * prog, 2 * view.z);
       }

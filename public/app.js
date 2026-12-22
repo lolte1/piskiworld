@@ -3,7 +3,7 @@ import { Renderer, effect, shot, EXTRA, ITEM_R } from './render.js';
 import { play, playFx, playShot, setCamera, setWorld, setVolume, getVolume, gameMusic, toggleMusic, musicEnabled } from './sound.js';
 import { stopMenuMusic } from './menu.js';
 
-const VERSION = { n: 7, note: 'звуки и музыка, лечение и протезы, пожары, лучшие игроки' };
+const VERSION = { n: 8, note: 'материалы носят на стройку' };
 const $ = (id) => document.getElementById(id);
 const el = (tag, text, cls) => {
   const e = document.createElement(tag);

@@ -6,7 +6,7 @@ import { DT } from './const.js';
 import { WEAPONS, BUILDING_HP, fight, hurt, declareWar, tickCombat, hostile } from './combat.js';
 import { OFFERS, tickStory } from './events.js';
 import { RECIPES } from './crafts.js';
-import { initItems, setItem, place, canPay, take, receive, setZone, setRoof, haulTargets, pickUp, putDown, dropCarry, itemOrder, tickItems } from './items.js';
+import { initItems, setItem, place, canPay, take, receive, setZone, setRoof, haulTargets, pickUp, putDown, dropCarry, itemOrder, tickItems, CARRY } from './items.js';
 import { initPower, tickPower, needsPower } from './power.js';
 import { tickFire, burnUnits, homeFires, igniteAround } from './fire.js';
 import { has, lockedBy, pickTech, research, makeFactions, factionCommand, playerCommand, allied, tickDiplo } from './diplo.js';
@@ -148,6 +148,19 @@ export class Game {
   pick(a) { return a[(this.r() * a.length) | 0]; }
   take(c, cost) { take(this, c, cost); }
   igniteAround(x, y, r, chance) { igniteAround(this, x, y, r, chance); }
+  // чего ещё не хватает на стройплощадке
+  missing(job) {
+    const out = [];
+    for (const [r, n] of Object.entries(BUILD[job.kind].cost)) if ((job.got?.[r] || 0) < n) out.push([r, n - (job.got?.[r] || 0)]);
+    return out;
+  }
+  // снять задание; принесённое на стройку остаётся лежать рядом
+  cancelJob(c, i) {
+    const j = c.jobs.get(i);
+    if (!j) return;
+    c.jobs.delete(i);
+    for (const [r, n] of Object.entries(j.got || {})) if (n > 0) place(this, r, n, i % W, (i / W) | 0, c.id);
+  }
   // урон без ранения (огонь, голод)
   hurtRaw(c, p, n) {
     p.hp -= n;
@@ -232,7 +245,8 @@ export class Game {
         const o = this.obj[i];
         if (b.wire) {
           if (this.wire[i] || (this.owner[i] >= 0 && this.owner[i] !== pid) || (o && !BUILT.has(o) && solid(o))) continue;
-          c.jobs.set(i, { type: 'build', kind: m.kind, done: 0, by: 0 });
+          if (c.jobs.get(i)?.got) continue;
+          c.jobs.set(i, { type: 'build', kind: m.kind, done: 0, by: 0, got: {} });
           continue;
         }
         const onFloor = FLOOR_TYPES.has(o) && this.owner[i] === pid && !FLOOR_TYPES.has(b.o);
@@ -240,7 +254,8 @@ export class Game {
         if (solid(b.o) && this.items.has(i)) continue;
         if (m.kind === 'farm' && (this.terrain[i] === T.SNOW || this.terrain[i] === T.SAND)) continue;
         if (this.nearForeign(pid, i) || VILLAGES.some((v) => Math.hypot(v.x - (i % W), v.y - ((i / W) | 0)) < 9)) { foreign = true; continue; }
-        c.jobs.set(i, { type: 'build', kind: m.kind, done: 0, by: 0 });
+        if (Object.keys(c.jobs.get(i)?.got || {}).length) continue;
+        c.jobs.set(i, { type: 'build', kind: m.kind, done: 0, by: 0, got: {} });
       }
       if (foreign) return 'Слишком близко к чужим постройкам или деревне';
     } else if (m.t === 'mark') {
@@ -260,7 +275,7 @@ export class Game {
     } else if (m.t === 'forbid' || m.t === 'allow' || m.t === 'haul') {
       itemOrder(this, c, cells, m.t);
     } else if (m.t === 'cancel') {
-      for (const i of cells) c.jobs.delete(i);
+      for (const i of cells) this.cancelJob(c, i);
     } else if (m.t === 'hunt') {
       for (const a of this.animals) if (cells.includes(Math.round(a.y) * W + Math.round(a.x))) a.hunter = pid;
     } else if (m.t === 'move') {
@@ -611,8 +626,23 @@ export class Game {
     };
     for (const [i, j] of c.jobs) {
       if (j.by && c.colonists.some((q) => !q.dead && q.id === j.by && q.job?.ref === j)) continue;
-      if (j.type === 'build' && !this.afford(c, j.kind)) continue;
       const work = workOf[j.type];
+      if (j.type === 'build') {
+        const lack = this.missing(j);
+        if (lack.length) {
+          // сначала принести материалы: ближайшая подходящая стопка на своём складе
+          const [r, n] = lack[0];
+          let best = -1, bd = 1e9;
+          for (const k of c.zoneCells) {
+            const it = this.items.get(k);
+            if (!it || it.r !== r || it.forbid || it.res) continue;
+            const d = dist(k);
+            if (d < bd) { bd = d; best = k; }
+          }
+          if (best >= 0) add(work, best, { type: 'deliver', at: best, site: i, r, n, ref: j, work, label: 'несёт материалы' }, false);
+          continue;
+        }
+      }
       add(work, i, { type: j.type, at: i, ref: j, work, label: LABEL[j.type] }, true);
     }
     if (c.stock.raw > 0 && c.stock.meal < 30) {
@@ -782,6 +812,25 @@ export class Game {
       this.gain(p, 'doctor');
       return finish();
     }
+    if (j.type === 'deliver') {
+      const site = c.jobs.get(j.site);
+      if (site !== j.ref) return finish();
+      if (!p.carry) {
+        const it = this.items.get(j.at);
+        if (!it || it.r !== j.r || it.forbid) return finish();
+        const n = Math.min(it.n, j.n, CARRY);
+        setItem(this, j.at, { ...it, n: it.n - n });
+        p.carry = { r: j.r, n, by: c.id };
+        const path = this.route(c, p, j.site, true);
+        if (!path) return finish();
+        p.path = path;
+        p.timer = 0;
+        return;
+      }
+      site.got[j.r] = (site.got[j.r] || 0) + p.carry.n;
+      p.carry = null;
+      return finish();
+    }
     if (j.type === 'haul') {
       if (!p.carry) {
         const it = this.items.get(j.at);
@@ -817,6 +866,7 @@ export class Game {
     // работы по клетке
     const i = j.at, job = c.jobs.get(i);
     if (job !== j.ref) return finish();
+    if (job.type === 'build' && this.missing(job).length) return finish();
     job.done += DT * speed;
     const o = this.obj[i];
     const need = job.type === 'build' ? BUILD[job.kind].work : job.type === 'gather' || job.type === 'harvest' ? 3 : job.type === 'remove' ? 2 : 6;
@@ -839,18 +889,16 @@ export class Game {
     }
     else if (job.type === 'build') {
       const b = BUILD[job.kind];
+      if (this.missing(job).length) { job.done = need - 0.01; return finish(); }
       if (b.wire) {
-        if (!this.afford(c, job.kind)) return finish();
-        take(this, c, b.cost);
         this.wire[i] = b.wire; this.wireOwner[i] = c.id; this.changed.add(i);
         this.gain(p, j.work); c.jobs.delete(i); return finish();
       }
       const occupied = solid(b.o) && this.colonies.some((k) => k.colonists.some((q) => !q.dead && Math.round(q.x) === i % W && Math.round(q.y) === ((i / W) | 0)));
       if (occupied) { p.skip.set(i, this.time + 3); return finish(); }
-      if (this.obj[i] && !FLOOR_TYPES.has(this.obj[i])) { c.jobs.delete(i); return finish(); }
+      if (this.obj[i] && !FLOOR_TYPES.has(this.obj[i])) { this.cancelJob(c, i); return finish(); }
       if (solid(b.o) && this.items.has(i)) { const it = this.items.get(i); setItem(this, i, null); place(this, it.r, it.n, i % W, ((i / W) | 0) + 1, it.by, it.r === 'corpse' ? { name: it.name, colony: it.colony, born: it.born } : null); }
-      if (!this.afford(c, job.kind) || this.nearForeign(c.id, i)) return finish();
-      take(this, c, b.cost);
+      if (this.nearForeign(c.id, i)) { this.cancelJob(c, i); return finish(); }
       this.set(i, b.o, c.id);
       this.fx.push(['done', i % W, (i / W) | 0, 'build']);
     }

@@ -158,6 +158,13 @@ function snapshot(room, i) {
     const need = j.type === 'build' ? BUILD[j.kind].work : j.type === 'gather' || j.type === 'harvest' ? 3 : j.type === 'remove' ? 2 : 6;
     return Math.round(Math.min(1, j.done / need) * 20) / 20;
   };
+  // доля принесённых материалов
+  const supplied = (j) => {
+    if (j.type !== 'build') return 1;
+    const cost = Object.entries(BUILD[j.kind].cost);
+    if (!cost.length) return 1;
+    return Math.round((cost.reduce((s, [r, n]) => s + Math.min(n, j.got?.[r] || 0), 0) / cost.reduce((s, [, n]) => s + n, 0)) * 20) / 20;
+  };
   return {
     t: 's', time: r1(g.time), day: 1 + (Math.floor(g.time / DAY) % 10), season: SEASONS[g.season], night: g.night, hour: g.hour, temp: g.temp, weather: WEATHER[g.weather], sky: g.weather, tiles, items, lit, nopower,
     power: { prod: r1(c.power.prod), use: r1(c.power.use), stored: Math.round(c.power.stored), cap: c.power.cap },
@@ -187,7 +194,7 @@ function snapshot(room, i) {
     weapons: c.weapons.map((k) => WEAPONS[k].name),
     offers: c.caravan > g.time ? OFFERS.map((o) => o.text) : [], caravan: Math.max(0, Math.ceil(c.caravan - g.time)),
     animals: g.animals.map((a) => ({ id: a.id, x: r1(a.x), y: r1(a.y), m: a.hunter === i ? 1 : 0 })),
-    jobs: [...c.jobs].map(([k, j]) => [k, j.type, j.kind || '', progress(j)]),
+    jobs: [...c.jobs].map(([k, j]) => [k, j.type, j.kind || '', progress(j), supplied(j)]),
     log: c.log.slice(-6),
     paused: room.pause ? Math.ceil(room.pause.left) : 0,
     votes: room.votes.size,

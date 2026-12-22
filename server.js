@@ -1,0 +1,167 @@
+import http from 'node:http';
+import { readFile } from 'node:fs/promises';
+import { randomBytes } from 'node:crypto';
+import { gzipSync } from 'node:zlib';
+import { WebSocketServer } from 'ws';
+import { Game, DT, DAY, MATCH, SEASONS } from './game/sim.js';
+import { W, H, rng } from './game/world.js';
+
+const PORT = process.env.PORT || 3000;
+const FILES = { '/': ['index.html', 'text/html'], '/app.js': ['app.js', 'text/javascript'], '/sprites.js': ['sprites.js', 'text/javascript'], '/style.css': ['style.css', 'text/css'] };
+const rooms = new Map();
+
+const server = http.createServer(async (req, res) => {
+  const url = req.url.split('?')[0];
+  if (url === '/api/busy') {
+    const busy = [...rooms.values()].some((r) => r.game && !r.over && r.players.some((p) => p.ws));
+    res.writeHead(200, { 'content-type': 'application/json' });
+    return res.end(JSON.stringify({ busy }));
+  }
+  const f = FILES[url];
+  if (!f) { res.writeHead(404); return res.end(); }
+  const body = gzipSync(await readFile(new URL(`public/${f[0]}`, import.meta.url)));
+  res.writeHead(200, { 'content-type': `${f[1]}; charset=utf-8`, 'content-encoding': 'gzip', 'cache-control': 'no-cache' });
+  res.end(body);
+});
+
+const send = (ws, m) => ws && ws.readyState === 1 && ws.send(JSON.stringify(m));
+
+function lobby(room) {
+  for (const [i, p] of room.players.entries()) {
+    send(p.ws, { t: 'lobby', code: room.code, me: i, players: room.players.map((q) => ({ name: q.name, on: !!q.ws })) });
+  }
+}
+
+function welcome(room, i) {
+  const p = room.players[i], g = room.game, c = g.colonies[i];
+  const tiles = [];
+  for (let k = 0; k < W * H; k++) if (c.explored[k]) tiles.push(k, g.terrain[k], g.obj[k], g.owner[k]);
+  send(p.ws, { t: 'start', W, H, me: i, code: room.code, spawn: c.spawn, names: g.colonies.map((k) => k.name), tiles });
+  c.fresh = [];
+}
+
+function start(room) {
+  room.game = new Game(room.players.map((p) => p.name), randomBytes(4).readUInt32LE());
+  room.players.forEach((_, i) => welcome(room, i));
+}
+
+const r1 = (v) => Math.round(v * 10) / 10;
+
+function snapshot(room, i) {
+  const g = room.game, c = g.colonies[i];
+  const tiles = [];
+  for (const k of c.fresh) tiles.push(k, g.terrain[k], g.obj[k], g.owner[k]);
+  c.fresh = [];
+  for (const k of g.changed) if (c.visible[k]) tiles.push(k, g.terrain[k], g.obj[k], g.owner[k]);
+  const seen = (e) => c.visible[Math.round(e.y) * W + Math.round(e.x)];
+  const vis = [];
+  // видимые области, которые могли измениться, пока их не видели
+  if (room.n % 10 === i % 10) for (let k = 0; k < W * H; k++) if (c.visible[k]) vis.push(k, g.obj[k], g.owner[k]);
+  return {
+    t: 's', time: r1(g.time), day: 1 + Math.floor(g.time / DAY), season: SEASONS[g.season], night: g.night, tiles, vis,
+    stock: c.stock,
+    mine: c.colonists.filter((p) => !p.dead).map((p) => ({
+      id: p.id, name: p.name, x: r1(p.x), y: r1(p.y), state: p.state, past: p.past, trait: p.trait, skills: p.skills, prio: p.prio,
+      food: p.food | 0, rest: p.rest | 0, fun: p.fun | 0, comfort: p.comfort | 0, mood: p.mood | 0, hp: p.hp | 0,
+    })),
+    others: g.colonies.filter((k) => k !== c).flatMap((k) => k.colonists.filter((p) => !p.dead && seen(p)).map((p) => ({ id: p.id, name: p.name, x: r1(p.x), y: r1(p.y), c: k.id }))),
+    animals: g.animals.filter(seen).map((a) => ({ id: a.id, x: r1(a.x), y: r1(a.y), m: a.hunter === i ? 1 : 0 })),
+    jobs: [...c.jobs].map(([k, j]) => [k, j.type, j.kind || '']),
+    log: c.log.slice(-6),
+    paused: room.pause ? Math.ceil(room.pause.left) : 0,
+    votes: room.votes.size,
+  };
+}
+
+// общий цикл всех комнат
+setInterval(() => {
+  for (const [code, room] of rooms) {
+    if (room.players.every((p) => !p.ws)) {
+      room.idle = (room.idle || 0) + DT;
+      if (room.idle > (room.game ? 600 : 60)) rooms.delete(code);
+      continue;
+    }
+    room.idle = 0;
+    const g = room.game;
+    if (!g || room.over) continue;
+    room.n++;
+    if (room.pause) {
+      room.pause.left -= DT;
+      if (room.pause.left <= 0) room.pause = null;
+    } else g.tick();
+    if (g.time >= MATCH) room.over = true;
+    if (room.n % 2 === 0) {
+      room.players.forEach((p, i) => p.ws && p.ws.bufferedAmount < 500000 && send(p.ws, snapshot(room, i)));
+      g.changed.clear();
+    }
+    if (room.over) room.players.forEach((p) => send(p.ws, { t: 'over' }));
+  }
+}, DT * 1000);
+
+const wss = new WebSocketServer({ server, maxPayload: 16 * 1024, perMessageDeflate: { threshold: 2048 } });
+const clean = (s) => String(s || '').replace(/[^\p{L}\p{N} _-]/gu, '').trim().slice(0, 16) || 'Игрок';
+
+wss.on('connection', (ws) => {
+  let room = null, me = -1, budget = 40, last = Date.now();
+  const join = (r, i) => {
+    room = r; me = i;
+    const p = r.players[i];
+    p.ws?.close();
+    p.ws = ws;
+    send(ws, { t: 'token', code: r.code, token: p.token });
+    if (r.game) welcome(r, i); else lobby(r);
+  };
+  ws.on('message', (data) => {
+    budget = Math.min(40, budget + (Date.now() - last) / 50);
+    last = Date.now();
+    if (budget < 1) return;
+    budget--;
+    let m;
+    try { m = JSON.parse(data); } catch { return; }
+    if (!m || typeof m !== 'object') return;
+    if (m.t === 'create' && !room) {
+      if (rooms.size >= 4) return send(ws, { t: 'err', text: 'Сервер занят, попробуйте позже' });
+      let code;
+      do code = randomBytes(3).toString('hex').slice(0, 4).toUpperCase(); while (rooms.has(code));
+      const r = { code, players: [{ name: clean(m.name), token: randomBytes(12).toString('hex') }], votes: new Set(), used: {}, n: 0 };
+      rooms.set(code, r);
+      join(r, 0);
+    } else if (m.t === 'join' && !room) {
+      const r = rooms.get(String(m.code || '').toUpperCase());
+      if (!r) return send(ws, { t: 'err', text: 'Комната не найдена' });
+      let i = m.token ? r.players.findIndex((p) => p.token === m.token) : -1;
+      if (i < 0) {
+        if (r.game) return send(ws, { t: 'err', text: 'Партия уже идёт' });
+        if (r.players.length >= 8) return send(ws, { t: 'err', text: 'Комната заполнена' });
+        i = r.players.push({ name: clean(m.name), token: randomBytes(12).toString('hex') }) - 1;
+      }
+      join(r, i);
+    } else if (!room) return;
+    else if (m.t === 'start' && !room.game && me === 0) start(room);
+    else if (m.t === 'pause' && room.game) {
+      if (room.pause) return;
+      if ((room.used[me] || 0) >= 2) return send(ws, { t: 'err', text: 'Ваши две паузы уже использованы' });
+      room.votes.add(me);
+      const online = room.players.filter((p) => p.ws).length;
+      if (room.votes.size > online / 2) {
+        for (const v of room.votes) room.used[v] = (room.used[v] || 0) + 1;
+        room.votes.clear();
+        room.pause = { left: 60 };
+      }
+    } else if (room.game && !room.pause && !room.over) {
+      const err = room.game.command(me, m);
+      if (err) send(ws, { t: 'err', text: err });
+    }
+  });
+  ws.on('close', () => {
+    if (!room) return;
+    const p = room.players[me];
+    if (p?.ws !== ws) return;
+    p.ws = null;
+    room.votes.delete(me);
+    if (!room.game) lobby(room);
+  });
+  ws.on('error', () => {});
+});
+
+server.listen(PORT, () => console.log(`PiskiWorld: http://localhost:${PORT}`));

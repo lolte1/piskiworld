@@ -1,0 +1,38 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>PiskiWorld</title>
+<link rel="stylesheet" href="/style.css">
+</head>
+<body>
+<div id="menu" class="screen">
+  <div class="box">
+    <h1>PiskiWorld</h1>
+    <label>Ваше имя <input id="name" maxlength="16"></label>
+    <button id="create">Создать комнату</button>
+    <div class="row"><input id="code" maxlength="4" placeholder="Код"><button id="join">Войти</button></div>
+    <div id="lobby" hidden>
+      <p>Код комнаты: <b id="roomcode"></b></p>
+      <ul id="players"></ul>
+      <button id="start">Начать партию</button>
+      <p id="wait" hidden>Ждём, пока создатель комнаты начнёт</p>
+    </div>
+  </div>
+</div>
+<div id="game" hidden>
+  <canvas id="view"></canvas>
+  <div id="people"></div>
+  <div id="stock"></div>
+  <div id="right"><div id="log"></div><div id="clock"></div><button id="pause">Пауза</button><canvas id="mini" width="160" height="160"></canvas></div>
+  <div id="card" hidden></div>
+  <div id="panel" hidden><div id="tools"></div><table id="work"></table></div>
+  <nav id="tabs"></nav>
+  <div id="hint"></div>
+  <div id="banner" hidden></div>
+</div>
+<div id="toast" hidden></div>
+<script type="module" src="/app.js"></script>
+</body>
+</html>

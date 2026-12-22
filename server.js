@@ -7,8 +7,12 @@ import { Game, DT, DAY, MATCH, SEASONS, WEATHER } from './game/sim.js';
 import { W, H, O } from './game/world.js';
 import { WEAPONS, FOES, warKey } from './game/combat.js';
 import { OFFERS } from './game/events.js';
+import { TECH, FACTION_KINDS, canTrade, allied, results, ARTIFACT_AT, ARTIFACT_WIN } from './game/diplo.js';
+const TECH_LIST = Object.entries(TECH).map(([id, t]) => ({ id, name: t.name, cost: t.cost, need: t.need, text: t.text }));
 
 const PORT = process.env.PORT || 3000;
+// для тестов партию можно укоротить
+const MATCH_TIME = Number(process.env.MATCH_SECONDS) || MATCH;
 const FILES = { '/': ['index.html', 'text/html'], '/app.js': ['app.js', 'text/javascript'], '/menu.js': ['menu.js', 'text/javascript'], '/sprites.js': ['sprites.js', 'text/javascript'], '/style.css': ['style.css', 'text/css'] };
 const rooms = new Map();
 
@@ -54,8 +58,9 @@ function welcome(room, i) {
   const p = room.players[i], g = room.game, c = g.colonies[i];
   const tiles = [];
   for (let k = 0; k < W * H; k++) if (c.explored[k]) tiles.push(...tile(g, i, k));
-  send(p.ws, { t: 'start', W, H, me: i, code: room.code, spawn: c.spawn, names: g.colonies.map((k) => k.name), tiles });
+  send(p.ws, { t: 'start', W, H, me: i, code: room.code, spawn: c.spawn, names: g.colonies.map((k) => k.name), tiles, techs: TECH_LIST, win: ARTIFACT_WIN });
   c.fresh = [];
+  if (room.over) send(p.ws, { t: 'over', results: results(g) });
 }
 
 function start(room) {
@@ -85,14 +90,24 @@ function snapshot(room, i) {
     t: 's', time: r1(g.time), day: 1 + (Math.floor(g.time / DAY) % 10), season: SEASONS[g.season], night: g.night, hour: g.hour, temp: g.temp, weather: WEATHER[g.weather], sky: g.weather, tiles, vis,
     stock: c.stock,
     mine: c.colonists.filter((p) => !p.dead).map((p) => ({
-      drafted: p.drafted, downed: p.downed, weapon: WEAPONS[p.weapon].name, sick: p.sick > 0, injuries: p.injuries.map((w) => [w.part, Math.ceil(w.left)]),
+      bot: p.bot || '', drafted: p.drafted, downed: p.downed, weapon: WEAPONS[p.weapon].name, sick: p.sick > 0, injuries: p.injuries.map((w) => [w.part, Math.ceil(w.left)]),
       id: p.id, name: p.name, x: r1(p.x), y: r1(p.y), state: p.state, past: p.past, trait: p.trait, skills: p.skills, prio: p.prio,
       food: p.food | 0, rest: p.rest | 0, fun: p.fun | 0, comfort: p.comfort | 0, mood: p.mood | 0, hp: p.hp | 0,
     })),
-    others: g.colonies.filter((k) => k !== c).flatMap((k) => k.colonists.filter((p) => !p.dead && seen(p)).map((p) => ({ id: p.id, name: p.name, x: r1(p.x), y: r1(p.y), c: k.id, downed: p.downed }))),
+    others: g.colonies.filter((k) => k !== c).flatMap((k) => k.colonists.filter((p) => !p.dead && seen(p)).map((p) => ({ id: p.id, name: p.name, x: r1(p.x), y: r1(p.y), c: k.id, downed: p.downed, bot: p.bot || '' }))),
     foes: g.foes.filter(seen).map((f) => ({ id: f.id, kind: f.kind, name: FOES[f.kind].name, x: r1(f.x), y: r1(f.y), hp: Math.round((f.hp / FOES[f.kind].hp) * 100) })),
     shots: room.shots.filter(([x1, y1, x2, y2]) => seen({ x: x1, y: y1 }) || seen({ x: x2, y: y2 })).map((s) => s.map(r1)),
-    wars: g.colonies.filter((k) => k !== c).map((k) => { const w = g.wars.get(warKey(i, k.id)); return { id: k.id, in: w ? Math.max(0, Math.ceil(w.at - g.time)) : -1 }; }),
+    wars: g.colonies.filter((k) => k !== c).map((k) => {
+      const w = g.wars.get(warKey(i, k.id));
+      return { id: k.id, in: w ? Math.max(0, Math.ceil(w.at - g.time)) : -1, ally: allied(g, i, k.id), asks: c.proposals.has(k.id), sent: k.proposals.has(i) };
+    }),
+    tech: { done: [...c.tech.done], current: c.tech.current, points: Object.fromEntries(Object.entries(c.tech.points).map(([k, v]) => [k, Math.floor(v)])) },
+    factions: g.factions.map((f) => ({
+      id: f.id, name: f.name, kind: f.kind, rel: f.rel[i], x: f.at.x, y: f.at.y, help: Math.max(0, Math.ceil(f.help[i] - g.time)),
+      offers: canTrade(f, f.rel[i]) ? FACTION_KINDS[f.kind].offers.map((o) => o.text) : [],
+    })),
+    artifact: g.artifact ? { x: r1(g.artifact.x), y: r1(g.artifact.y), colony: g.artifact.colony } : { in: Math.max(0, Math.ceil(ARTIFACT_AT - g.time)) },
+    held: g.held.map(Math.floor),
     crafts: c.crafts.map((k) => WEAPONS[k.kind].name), weapons: c.weapons.map((k) => WEAPONS[k].name),
     offers: c.caravan > g.time ? OFFERS.map((o) => o.text) : [], caravan: Math.max(0, Math.ceil(c.caravan - g.time)),
     animals: g.animals.filter(seen).map((a) => ({ id: a.id, x: r1(a.x), y: r1(a.y), m: a.hunter === i ? 1 : 0 })),
@@ -130,13 +145,16 @@ setInterval(() => {
       room.shots.push(...g.shots);
       g.shots = [];
     }
-    if (g.time >= MATCH) room.over = true;
+    if (g.time >= MATCH_TIME || g.winner != null) room.over = true;
     if (room.n % 2 === 0) {
       room.players.forEach((p, i) => p.ws && p.ws.bufferedAmount < 500000 && send(p.ws, snapshot(room, i)));
       g.changed.clear();
       room.shots = [];
     }
-    if (room.over) room.players.forEach((p) => send(p.ws, { t: 'over' }));
+    if (room.over) {
+      const res = results(g);
+      room.players.forEach((p) => send(p.ws, { t: 'over', results: res }));
+    }
   }
 }, DT * 1000);
 
@@ -185,6 +203,11 @@ wss.on('connection', (ws) => {
       else lobby(room);
       room = null; me = -1;
       return;
+    }
+    else if (m.t === 'chat') {
+      const text = String(m.text || '').replace(/[\u0000-\u001f]/g, '').trim().slice(0, 140);
+      if (!text) return;
+      for (const p of room.players) send(p.ws, { t: 'chat', from: me, name: room.players[me].name, text });
     }
     else if (m.t === 'start' && !room.game && me === host(room)) start(room);
     else if (m.t === 'pause' && room.game) {

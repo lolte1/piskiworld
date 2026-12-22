@@ -2,7 +2,7 @@
 export const W = 160, H = 160;
 export const T = { GRASS: 0, FOREST: 1, DIRT: 2, SNOW: 3, SAND: 4, WATER: 5, MOUNTAIN: 6 };
 // объекты на клетке
-export const O = { NONE: 0, TREE: 1, BUSH: 2, ROCK: 3, ORE: 4, BUSH_EMPTY: 5, WALL: 10, DOOR: 11, FLOOR: 12, BED: 13, TABLE: 14, STOVE: 15, FARM: 16, GAME: 17, TORCH: 18, SWALL: 19, SANDBAG: 20, TRAP: 21, MINE: 22, TURRET: 23, CANNON: 24, WORKSHOP: 25, CROP: 26 };
+export const O = { NONE: 0, TREE: 1, BUSH: 2, ROCK: 3, ORE: 4, BUSH_EMPTY: 5, WALL: 10, DOOR: 11, FLOOR: 12, BED: 13, TABLE: 14, STOVE: 15, FARM: 16, GAME: 17, TORCH: 18, SWALL: 19, SANDBAG: 20, TRAP: 21, MINE: 22, TURRET: 23, CANNON: 24, WORKSHOP: 25, CROP: 26, HUT: 27, FIRE: 28, BENCH: 29 };
 
 export function rng(seed) {
   let a = seed >>> 0;
@@ -29,6 +29,13 @@ function noise(r, cell) {
 export const SPAWNS = Array.from({ length: 8 }, (_, i) => {
   const a = (i / 8) * Math.PI * 2;
   return { x: Math.round(W / 2 + Math.cos(a) * 60), y: Math.round(H / 2 + Math.sin(a) * 60) };
+});
+
+// деревни ботов-фракций и центр, где падает артефакт
+export const CENTER = { x: W / 2, y: H / 2 };
+export const VILLAGES = [30, 150, 270].map((deg) => {
+  const a = (deg / 180) * Math.PI;
+  return { x: Math.round(W / 2 + Math.cos(a) * 34), y: Math.round(H / 2 + Math.sin(a) * 34) };
 });
 
 export function makeWorld(seed) {
@@ -69,7 +76,20 @@ export function makeWorld(seed) {
     patch(5, -4, O.ORE, 4);
     patch(-7, 4, O.BUSH, 8);
   }
+  const clearing = (s, r) => {
+    for (let dy = -r; dy <= r; dy++) for (let dx = -r; dx <= r; dx++) {
+      if (Math.hypot(dx, dy) > r) continue;
+      const i = (s.y + dy) * W + s.x + dx;
+      terrain[i] = T.GRASS; obj[i] = 0;
+    }
+  };
+  clearing(CENTER, 4);
+  for (const v of VILLAGES) {
+    clearing(v, 7);
+    for (const [ox, oy] of [[-4, -3], [3, -3], [-4, 3], [3, 3]]) for (const [dx, dy] of [[0, 0], [1, 0], [0, 1], [1, 1]]) obj[(v.y + oy + dy) * W + v.x + ox + dx] = O.HUT;
+    obj[v.y * W + v.x] = O.FIRE;
+  }
   return { terrain, obj };
 }
 
-export const solid = (o) => o === O.TREE || o === O.ROCK || o === O.ORE || o === O.WALL || o === O.SWALL || o === O.TURRET || o === O.CANNON;
+export const solid = (o) => o === O.TREE || o === O.ROCK || o === O.ORE || o === O.WALL || o === O.SWALL || o === O.TURRET || o === O.CANNON || o === O.HUT;

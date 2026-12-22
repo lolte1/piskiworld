@@ -1,10 +1,11 @@
 // Симуляция: колонии, колонисты, нужды, работы, стройка
-import { W, H, T, O, makeWorld, rng, SPAWNS, solid } from './world.js';
+import { W, H, T, O, makeWorld, rng, SPAWNS, VILLAGES, solid } from './world.js';
 import { findPath, walkable } from './path.js';
 
 import { DT } from './const.js';
 import { WEAPONS, BUILDING_HP, fight, hurt, declareWar, tickCombat, hostile } from './combat.js';
 import { OFFERS, tickStory } from './events.js';
+import { has, lockedBy, pickTech, research, makeFactions, factionCommand, playerCommand, allied, tickDiplo } from './diplo.js';
 export { DT };
 export const DAY = 240, SEASON = 600;  // длина дня и сезона
 export const SEASONS = ['Весна', 'Лето', 'Осень', 'Зима'];
@@ -12,7 +13,7 @@ export const WEATHER = { clear: 'Ясно', clouds: 'Облачно', rain: 'Д�
 const SKY = [['clear', 'clouds', 'rain', 'fog'], ['clear', 'clear', 'clouds', 'storm'], ['clouds', 'rain', 'fog', 'clear'], ['snow', 'clouds', 'clear', 'snow']];
 const TEMP = [12, 25, 9, -9];
 const CROP_TIME = 240;
-export const WORKS = ['build', 'chop', 'mine', 'farm', 'cook', 'hunt', 'craft'];
+export const WORKS = ['build', 'chop', 'mine', 'farm', 'cook', 'hunt', 'craft', 'research'];
 const SKILLS = [...WORKS, 'fight'];
 export const MATCH = 3600;
 
@@ -33,6 +34,7 @@ export const BUILD = {
   mine_: { o: O.MINE, cost: { metal: 8 }, work: 5 },
   turret: { o: O.TURRET, cost: { metal: 25, stone: 10 }, work: 14 },
   cannon: { o: O.CANNON, cost: { metal: 40, stone: 30 }, work: 22 },
+  bench: { o: O.BENCH, cost: { wood: 25, metal: 5 }, work: 10 },
 };
 const BUILT = new Set([...Object.values(BUILD).map((b) => b.o), O.CROP]);
 const KIND_OF = Object.fromEntries(Object.entries(BUILD).map(([k, b]) => [b.o, k]));
@@ -67,11 +69,17 @@ export class Game {
     this.foes = [];
     this.shots = [];
     this.wars = new Map();
+    this.allies = new Set();
+    this.artifact = null;
+    this.winner = null;
     this.crops = new Map();        // клетка грядки -> сколько выросло, 0..1
     this.weather = 'clear';
     this.nextWeather = 90;
     this.animals = [];
     this.colonies = players.map((name, i) => this.makeColony(name, i, Math.floor((i * SPAWNS.length) / players.length)));
+    for (const c of this.colonies) this.see(c);
+    this.held = this.colonies.map(() => 0);
+    makeFactions(this);
     for (let k = 0; k < 60; k++) this.spawnAnimal();
   }
 
@@ -79,14 +87,14 @@ export class Game {
     const s = SPAWNS[at];
     const c = {
       id: i, name, spawn: s, colonists: [],
-      stock: { wood: 60, stone: 20, metal: 10, raw: 10, meal: 8, coins: 0 },
+      stock: { wood: 60, stone: 20, metal: 10, raw: 10, meal: 8, coins: 20 },
+      tech: { done: new Set(), current: null, points: {} }, proposals: new Set(), drones: 0,
       crafts: [], weapons: [], nextEvent: 240 + i * 7, frost: 0, flare: 0, caravan: 0,
       jobs: new Map(),                 // клетка -> {type, kind?, done, by}
       explored: new Uint8Array(W * H), fresh: [], visible: new Uint8Array(W * H),
       log: [], nextArrival: 300, places: new Map(),  // тип постройки -> клетки
     };
     for (let k = 0; k < 3; k++) this.addColonist(c, s.x - 1 + k, s.y);
-    this.see(c);
     return c;
   }
 
@@ -103,6 +111,17 @@ export class Game {
       skills, xp: {}, prio, weapon: 'fist', cool: 0, drafted: false, goal: null, downed: false, prisoner: 0, sick: 0, injuries: [], job: null, order: null, state: 'свободен', timer: 0, breakT: 0, dead: false, skip: new Map(),
     };
     c.colonists.push(p);
+    return p;
+  }
+
+  // боевые дроны и наёмники: без нужд и настроения, только сражаются
+  addBot(c, kind) {
+    const p = this.addColonist(c, c.spawn.x, c.spawn.y);
+    p.bot = kind;
+    if (kind === 'drone') { c.drones++; p.name = `Дрон-${c.drones}`; p.weapon = 'claw'; p.skills.fight = 8; p.past = 'боевая машина колонии'; p.trait = 'не спит и не ест'; }
+    else { p.name = `Наёмник ${p.name}`; p.weapon = 'rifle'; p.skills.fight = 6; p.expire = this.time + 120; p.past = 'наёмник'; p.trait = 'работает за деньги'; }
+    p.builtin = true;
+    for (const w of WORKS) p.prio[w] = 0;
     return p;
   }
 
@@ -146,6 +165,8 @@ export class Game {
     const inMap = (i) => Number.isInteger(i) && i >= 0 && i < W * H;
     const cells = Array.isArray(m.cells) ? m.cells.slice(0, 400).filter(inMap) : [];
     if (m.t === 'build' && Object.hasOwn(BUILD, m.kind)) {
+      const lock = lockedBy(c, m.kind);
+      if (lock) return lock;
       let foreign = false;
       for (const i of cells) {
         if (!c.explored[i] || this.terrain[i] === T.WATER) continue;
@@ -153,10 +174,10 @@ export class Game {
         const onFloor = o === O.FLOOR && this.owner[i] === pid && m.kind !== 'floor';
         if (o && !onFloor) continue;
         if (m.kind === 'farm' && (this.terrain[i] === T.SNOW || this.terrain[i] === T.SAND)) continue;
-        if (this.nearForeign(pid, i)) { foreign = true; continue; }
+        if (this.nearForeign(pid, i) || VILLAGES.some((v) => Math.hypot(v.x - (i % W), v.y - ((i / W) | 0)) < 9)) { foreign = true; continue; }
         c.jobs.set(i, { type: 'build', kind: m.kind, done: 0, by: 0 });
       }
-      if (foreign) return 'Слишком близко к чужим постройкам';
+      if (foreign) return 'Слишком близко к чужим постройкам или деревне';
     } else if (m.t === 'mark') {
       for (const i of cells) {
         if (!c.explored[i]) continue;
@@ -190,6 +211,8 @@ export class Game {
       const goal = Number.isInteger(m.unit) ? { unit: m.unit } : inMap(m.cell) ? { cell: m.cell } : null;
       for (const p of c.colonists) if (goal && p.drafted && m.ids.includes(p.id)) { p.goal = goal; p.path = []; p.repath = 0; }
     } else if (m.t === 'craft' && Object.hasOwn(WEAPONS, m.kind) && WEAPONS[m.kind].cost) {
+      const lock = lockedBy(c, m.kind);
+      if (lock) return lock;
       if (c.crafts.length < 10) c.crafts.push({ kind: m.kind, done: 0, by: 0 });
     } else if (m.t === 'uncraft') {
       c.crafts.pop();
@@ -202,9 +225,15 @@ export class Game {
       for (const [r, n] of Object.entries(o.give)) c.stock[r] -= n;
       for (const [r, n] of Object.entries(o.get || {})) c.stock[r] += n;
       if (o.weapon) c.weapons.push(o.weapon);
+    } else if (m.t === 'tech') {
+      return pickTech(this, c, m.id);
+    } else if (m.t === 'ally' || m.t === 'unally' || m.t === 'give') {
+      return playerCommand(this, c, m);
+    } else if (m.t === 'fgift' || m.t === 'ftrade' || m.t === 'fhelp') {
+      return factionCommand(this, c, m);
     } else if (m.t === 'prio') {
       const p = c.colonists.find((q) => q.id === m.id);
-      if (p && WORKS.includes(m.work)) {
+      if (p && !p.bot && WORKS.includes(m.work)) {
         p.prio[m.work] = Math.max(0, Math.min(3, m.value | 0));
         this.drop(c, p);
       }
@@ -229,7 +258,7 @@ export class Game {
 
   // чужие двери закрыты
   passFor(c) {
-    return (i) => walkable(this.terrain, this.obj, i) && !(this.obj[i] === O.DOOR && this.owner[i] !== c.id);
+    return (i) => walkable(this.terrain, this.obj, i) && !(this.obj[i] === O.DOOR && this.owner[i] !== c.id && !allied(this, c.id, this.owner[i]));
   }
 
   route(c, p, goal, near, limit) {
@@ -254,6 +283,7 @@ export class Game {
     }
     this.tickAnimals();
     tickCombat(this);
+    tickDiplo(this);
     if (step % 10 === 0) this.grow();
     if (step % 100 === 0) {
       if (this.animals.length < 60) this.spawnAnimal();
@@ -285,7 +315,7 @@ export class Game {
 
   tickColony(c) {
     // урожай растёт сам, когда поле построено; зимой и на чужом не растёт
-    const alive = c.colonists.filter((p) => !p.dead && !p.prisoner).length;
+    const alive = c.colonists.filter((p) => !p.dead && !p.prisoner && !p.bot).length;
     tickStory(this, c);
     this.arm(c);
     this.loot(c);
@@ -303,21 +333,41 @@ export class Game {
     }
     if (c.restart && this.time >= c.restart) {
       c.restart = 0;
-      c.colonists = c.colonists.filter((p) => !p.dead);
+      c.colonists = c.colonists.filter((p) => !p.dead && !p.bot);
       c.stock.meal += 5;
       for (let k = 0; k < 2; k++) this.addColonist(c, c.spawn.x + k, c.spawn.y);
     }
   }
 
   tickColonist(c, p, step) {
-    const tr = TRAITS[p.trait];
-    if (p.sick > 0) p.sick -= DT * (p.state === 'спит' ? 2 : 1);
-    for (const w of p.injuries) w.left -= DT * (p.state === 'спит' || p.downed ? 2 : 1);
+    const tr = TRAITS[p.trait] ?? { speed: 1.1, work: 1, mood: 0 };
+    const med = has(c, 'medicine') ? 2 : 1;
+    if (p.sick > 0) p.sick -= DT * med * (p.state === 'спит' ? 2 : 1);
+    for (const w of p.injuries) w.left -= DT * med * (p.state === 'спит' || p.downed ? 2 : 1);
     if (p.injuries.some((w) => w.left <= 0)) p.injuries = p.injuries.filter((w) => w.left > 0);
     if (p.prisoner > 0) {
       p.prisoner -= DT;
       p.state = 'в плену';
       if (p.prisoner <= 0) { p.prisoner = 0; this.say(c, `${p.name} теперь в вашей колонии`); }
+      return;
+    }
+    if (p.bot) {
+      if (p.expire && this.time >= p.expire) {
+        p.dead = true;
+        this.drop(c, p);
+        this.say(c, `${p.name} уходит`);
+        return;
+      }
+      p.food = p.rest = p.fun = p.comfort = p.mood = 100;
+      p.cool = Math.max(0, p.cool);
+      const busy = fight(this, c, p);
+      if (p.path.length) return this.walk(c, p, tr);
+      if (busy || p.drafted) return;
+      p.state = 'охраняет';
+      if (this.r() < DT * 0.2) {
+        const to = Math.round(c.spawn.y + this.r() * 10 - 5) * W + Math.round(c.spawn.x + this.r() * 10 - 5);
+        p.path = this.route(c, p, to, false, 400) || [];
+      }
       return;
     }
     if (p.downed) {
@@ -463,6 +513,10 @@ export class Game {
       const at = this.nearest(c, p, O.WORKSHOP);
       if (at >= 0) add('craft', at, { type: 'craft', at, ref: craft, work: 'craft', label: 'мастерит' }, true);
     }
+    if (c.tech.current) {
+      const at = this.nearest(c, p, O.BENCH);
+      if (at >= 0) add('research', at, { type: 'research', at, work: 'research', label: 'исследует' }, true);
+    }
     for (const a of this.animals) {
       if (a.hunter !== c.id) continue;
       const at = Math.round(a.y) * W + Math.round(a.x);
@@ -493,6 +547,7 @@ export class Game {
   kill(c, p, how) {
     p.dead = true;
     this.drop(c, p);
+    if (p.bot) return this.say(c, `${p.name} ${how}`);
     if (p.weapon !== 'fist') c.weapons.push(p.weapon);
     this.say(c, `${p.name} ${how}`);
     for (const q of c.colonists) if (!q.dead) q.mood = clamp(q.mood - 20);
@@ -502,7 +557,7 @@ export class Game {
   arm(c) {
     if (!c.weapons.length) return;
     c.weapons.sort((a, b) => WEAPONS[b].tier - WEAPONS[a].tier);
-    const ready = c.colonists.filter((p) => !p.dead && !p.prisoner).sort((a, b) => WEAPONS[a.weapon].tier - WEAPONS[b.weapon].tier || b.skills.fight - a.skills.fight);
+    const ready = c.colonists.filter((p) => !p.dead && !p.prisoner && !p.bot).sort((a, b) => WEAPONS[a.weapon].tier - WEAPONS[b.weapon].tier || b.skills.fight - a.skills.fight);
     const p = ready[0];
     if (!p || WEAPONS[p.weapon].tier >= WEAPONS[c.weapons[0]].tier) return;
     const old = p.weapon;
@@ -564,7 +619,15 @@ export class Game {
       return;
     }
     const speed = tr.work * (0.7 + p.skills[j.work] * 0.1) * (p.mood < 35 ? 0.7 : 1)
-      * (p.sick > 0 ? 0.5 : 1) * (p.injuries.some((w) => w.part.endsWith('рука')) ? 0.7 : 1);
+      * (p.sick > 0 ? 0.5 : 1) * (p.injuries.some((w) => w.part.endsWith('рука')) ? 0.7 : 1)
+      * (has(c, 'tools') && (j.work === 'build' || j.work === 'chop' || j.work === 'mine') ? 1.25 : 1);
+    if (j.type === 'research') {
+      if (this.obj[j.at] !== O.BENCH || !c.tech.current) return finish();
+      research(this, c, DT * speed);
+      // раз в 20 секунд отрывается, чтобы поесть и поспать вовремя
+      if (p.timer > 20) { this.gain(p, 'research'); finish(); }
+      return;
+    }
     if (j.type === 'craft') {
       const craft = j.ref;
       if (!c.crafts.includes(craft) || this.obj[j.at] !== O.WORKSHOP || !this.canPay(c, WEAPONS[craft.kind].cost)) return finish();
@@ -572,7 +635,8 @@ export class Game {
       if (craft.done < WEAPONS[craft.kind].work) return;
       for (const [r, n] of Object.entries(WEAPONS[craft.kind].cost)) c.stock[r] -= n;
       c.crafts.splice(c.crafts.indexOf(craft), 1);
-      c.weapons.push(craft.kind);
+      if (WEAPONS[craft.kind].unit) { const d = this.addBot(c, 'drone'); this.say(c, `Собран ${d.name}`); }
+      else c.weapons.push(craft.kind);
       this.gain(p, 'craft');
       return finish();
     }
@@ -631,7 +695,7 @@ export class Game {
       if (this.obj[i] !== O.FARM) continue;
       const c = this.colonies[this.owner[i]];
       if (!c || c.frost > this.time) continue;
-      const next = v + 1 / CROP_TIME;
+      const next = v + (has(c, 'agro') ? 1.5 : 1) / CROP_TIME;
       this.crops.set(i, next);
       if (next >= 1) {
         this.set(i, O.CROP, c.id);
@@ -669,8 +733,11 @@ export class Game {
       }
     };
     const r = (this.night ? 8 : 11) - (this.weather === 'fog' ? 4 : this.weather === 'rain' || this.weather === 'snow' ? 2 : 0);
-    for (const p of c.colonists) if (!p.dead) look(Math.round(p.x), Math.round(p.y), r);
-    for (const i of c.places.get(O.TORCH) || []) look(i % W, (i / W) | 0, 7);
+    for (const k of this.colonies) {
+      if (k !== c && !allied(this, c.id, k.id)) continue;
+      for (const p of k.colonists) if (!p.dead) look(Math.round(p.x), Math.round(p.y), r);
+      for (const i of k.places.get(O.TORCH) || []) look(i % W, (i / W) | 0, 7);
+    }
   }
 }
 

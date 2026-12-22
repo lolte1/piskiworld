@@ -1,6 +1,7 @@
 // Рассказчик: следит за силой колонии и выбирает события
 import { WEAPONS, spawnFoes } from './combat.js';
 import { O, W } from './world.js';
+import { raidersHostile } from './diplo.js';
 
 export const OFFERS = [
   { text: 'Продать 20 дерева за 10 монет', give: { wood: 20 }, get: { coins: 10 } },
@@ -24,7 +25,7 @@ export const EVENTS = {
   raid(g, c) {
     const n = size(g, c);
     spawnFoes(g, c, Array.from({ length: n }, (_, i) => (i % 3 === 2 ? 'archer' : 'bandit')));
-    return `Набег бандитов: ${n}`;
+    return `Набег Ржавых братьев: ${n}`;
   },
   robots(g, c) {
     const n = size(g, c);
@@ -76,5 +77,6 @@ export function tickStory(g, c) {
   let kind = list[(g.r() * list.length) | 0];
   if (kind === 'refugee' && people >= 8) kind = 'drop';
   if (kind === 'robots' && g.time < 600) kind = 'raid';
+  if (kind === 'raid' && !raidersHostile(g, c)) kind = g.time < 600 ? 'stampede' : 'robots';
   g.say(c, EVENTS[kind](g, c));
 }

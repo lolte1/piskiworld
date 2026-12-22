@@ -100,6 +100,16 @@ export const OBJ = {
     px(0, 0, 16, 16, '#6e5236');
     for (let x = 1; x < 16; x += 5) for (let y = 1; y < 16; y += 5) { px(x + 1, y + 1, 1, 4, '#5f8f2f'); px(x, y, 3, 2, '#e3c24a'); px(x + 2, y + 2, 2, 1, '#9ac95c'); }
   }),
+  27: make((px) => {
+    px(0, 0, 16, 16, '#7a5a2e'); for (let y = 1; y < 16; y += 3) px(0, y, 16, 1, '#9c7a3c'); px(0, 0, 16, 1, '#5e4220'); px(0, 15, 16, 1, '#4a3418');
+  }),
+  28: make((px) => {
+    px(3, 11, 10, 3, '#5e3f24'); px(5, 6, 6, 6, '#e8742c'); px(6, 4, 4, 4, '#f6c343'); px(7, 2, 2, 3, '#fff1b0');
+  }),
+  29: make((px) => {
+    px(1, 5, 14, 8, '#6d5a7a'); px(1, 5, 14, 2, '#8c78a0'); px(2, 13, 2, 3, '#3a3048'); px(12, 13, 2, 3, '#3a3048');
+    px(3, 2, 4, 4, '#cfe8ff'); px(4, 3, 2, 2, '#5ad7ff'); px(9, 3, 4, 3, '#e8e4da'); px(9, 4, 4, 1, '#9aa3ad');
+  }),
   18: make((px) => {
     px(7, 6, 2, 9, '#6b4a2b'); px(6, 2, 4, 5, '#e8742c'); px(7, 3, 2, 3, '#f6c343');
   }),
@@ -160,3 +170,19 @@ export const ICON = {
   meal: make((px) => { px(2, 10, 12, 3, '#d8d4cc'); px(4, 7, 8, 3, '#e0b23c'); px(5, 6, 3, 1, '#57b560'); px(9, 6, 2, 1, '#c4455a'); }),
   coins: make((px) => { px(4, 4, 8, 8, '#f6d94a'); px(5, 3, 6, 10, '#f6d94a'); px(3, 5, 10, 6, '#f6d94a'); px(6, 6, 4, 4, '#c9a62a'); px(7, 7, 2, 2, '#f6d94a'); }),
 };
+
+export const ARTIFACT = make((px) => {
+  px(6, 1, 4, 2, '#e8fbff'); px(4, 3, 8, 4, '#7fe0ff'); px(3, 7, 10, 3, '#4ab8f0'); px(5, 10, 6, 3, '#2d86c8'); px(7, 13, 2, 2, '#1d5f99');
+  px(5, 4, 2, 2, '#ffffff');
+});
+
+const drones = new Map();
+export function drone(colony) {
+  if (!drones.has(colony)) drones.set(colony, make((px) => {
+    px(4, 14, 8, 2, 'rgba(0,0,0,.25)');
+    px(3, 6, 10, 7, '#5c6470'); px(3, 6, 10, 1, '#8a94a2'); px(4, 9, 8, 2, COLORS[colony]);
+    px(5, 3, 6, 4, '#3a4048'); px(6, 4, 4, 2, '#5ad7ff'); px(1, 8, 2, 3, '#3a4048'); px(13, 8, 2, 3, '#3a4048');
+    px(4, 13, 2, 2, '#2b2f36'); px(10, 13, 2, 2, '#2b2f36');
+  }));
+  return drones.get(colony);
+}

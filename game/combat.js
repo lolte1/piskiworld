@@ -8,6 +8,9 @@ export const WEAPONS = {
   spear: { name: 'Копьё', dmg: 12, range: 1.6, cd: 1.2, tier: 1, cost: { wood: 10 }, work: 6 },
   bow: { name: 'Лук', dmg: 9, range: 7, cd: 1.8, tier: 2, cost: { wood: 15 }, work: 8 },
   rifle: { name: 'Винтовка', dmg: 16, range: 10, cd: 2, tier: 3, cost: { wood: 5, metal: 20 }, work: 14 },
+  laser: { name: 'Лазер', dmg: 24, range: 11, cd: 1.6, tier: 4, cost: { metal: 35, coins: 15 }, work: 20 },
+  drone: { name: 'Боевой дрон', unit: true, tier: 4, cost: { metal: 60 }, work: 25 },
+  claw: { name: 'Лазерный резак', dmg: 14, range: 8, cd: 1.4, tier: 3 },
 };
 
 export const FOES = {
@@ -27,12 +30,21 @@ const cellOf = (u) => Math.round(u.y) * W + Math.round(u.x);
 const pos = (i) => ({ x: i % W, y: (i / W) | 0 });
 
 export const warKey = (a, b) => (a < b ? `${a}-${b}` : `${b}-${a}`);
-export const hostile = (g, a, b) => { const w = g.wars.get(warKey(a, b)); return !!w && g.time >= w.at; };
+export const hostile = (g, a, b) => {
+  if (a === b) return false;
+  const allied = g.allies.has(warKey(a, b));
+  // на того, кто несёт артефакт, нападают без предупреждения все, кроме союзников
+  const art = g.artifact?.colony;
+  if (art >= 0 && (art === a || art === b)) return !allied;
+  const w = g.wars.get(warKey(a, b));
+  return !!w && g.time >= w.at;
+};
 
 export function declareWar(g, pid, target) {
   const a = g.colonies[pid], b = g.colonies[target];
   if (!b || pid === target) return;
   if (g.wars.has(warKey(pid, target))) return 'Война уже объявлена';
+  if (g.allies.has(warKey(pid, target))) return 'Сначала разорвите союз';
   g.wars.set(warKey(pid, target), { at: g.time + 120, until: g.time + 120 + 480, a: pid, b: target });
   g.say(b, `${a.name} нападёт через 2 минуты`);
   g.say(a, `Вы объявили нападение на ${b.name}: начало через 2 минуты`);
@@ -67,6 +79,7 @@ export function damageBuilding(g, i, n) {
 export function hurt(g, c, p, n) {
   if (p.dead) return;
   p.hp -= n;
+  if (p.bot) { if (p.hp <= 0) g.kill(c, p, 'уничтожен'); return; }
   if (g.r() < 0.35 && p.injuries.length < 6) p.injuries.push({ part: PARTS[(g.r() * PARTS.length) | 0], left: 60 + n * 4 });
   if (p.hp <= 0) return g.kill(c, p, 'погибает в бою');
   if (p.hp <= 20 && !p.downed) {

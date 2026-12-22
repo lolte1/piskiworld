@@ -7,6 +7,7 @@ export const OFFERS = [
   { text: 'Продать 20 дерева за 10 монет', give: { wood: 20 }, get: { coins: 10 } },
   { text: 'Продать 10 еды за 12 монет', give: { raw: 10 }, get: { coins: 12 } },
   { text: 'Купить 10 металла за 20 монет', give: { coins: 20 }, get: { metal: 10 } },
+  { text: 'Купить 4 компонента за 16 монет', give: { coins: 16 }, get: { parts: 4 } },
   { text: 'Купить 5 блюд за 12 монет', give: { coins: 12 }, get: { meal: 5 } },
   { text: 'Купить винтовку за 60 монет', give: { coins: 60 }, weapon: 'rifle' },
 ];
@@ -55,8 +56,8 @@ export const EVENTS = {
     return 'Прибыл караван';
   },
   drop(g, c) {
-    c.stock.meal += 6; c.stock.metal += 10; c.stock.wood += 20;
-    return 'Сброшены припасы: блюда, металл, дерево';
+    g.receive(c, { meal: 6, metal: 10, wood: 20, parts: 3 });
+    return 'Сброшены припасы: блюда, металл, дерево, компоненты';
   },
   refugee(g, c) {
     const p = g.addColonist(c, c.spawn.x, c.spawn.y);

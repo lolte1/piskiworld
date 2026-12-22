@@ -3,24 +3,28 @@ import { W, H, O, solid } from './world.js';
 import { findPath, walkable } from './path.js';
 import { DT } from './const.js';
 
+// melee: ближний бой; цена и станок — в crafts.js
 export const WEAPONS = {
-  fist: { name: 'Кулаки', dmg: 5, range: 1.5, cd: 1.2, tier: 0 },
-  spear: { name: 'Копьё', dmg: 12, range: 1.6, cd: 1.2, tier: 1, cost: { wood: 10 }, work: 6 },
-  bow: { name: 'Лук', dmg: 9, range: 7, cd: 1.8, tier: 2, cost: { wood: 15 }, work: 8 },
-  rifle: { name: 'Винтовка', dmg: 16, range: 10, cd: 2, tier: 3, cost: { wood: 5, metal: 20 }, work: 14 },
-  laser: { name: 'Лазер', dmg: 24, range: 11, cd: 1.6, tier: 4, cost: { metal: 35, coins: 15 }, work: 20 },
-  drone: { name: 'Боевой дрон', unit: true, tier: 4, cost: { metal: 60 }, work: 25 },
+  fist: { name: 'Кулаки', dmg: 5, range: 1.5, cd: 1.2, tier: 0, melee: true },
+  spear: { name: 'Копьё', dmg: 12, range: 1.6, cd: 1.2, tier: 1, melee: true },
+  bow: { name: 'Лук', dmg: 9, range: 7, cd: 1.8, tier: 1 },
+  sword: { name: 'Меч', dmg: 20, range: 1.6, cd: 1.1, tier: 2, melee: true },
+  rifle: { name: 'Винтовка', dmg: 16, range: 10, cd: 2, tier: 2 },
+  shotgun: { name: 'Дробовик', dmg: 28, range: 5, cd: 1.8, tier: 3 },
+  sniper: { name: 'Снайперская винтовка', dmg: 34, range: 14, cd: 3.6, tier: 3 },
+  laser: { name: 'Лазер', dmg: 24, range: 11, cd: 1.4, tier: 4 },
+  relic: { name: 'Клинок предтеч', dmg: 48, range: 1.7, cd: 0.9, tier: 5, melee: true },
   claw: { name: 'Лазерный резак', dmg: 14, range: 8, cd: 1.4, tier: 3 },
 };
 
 export const FOES = {
-  bandit: { name: 'Бандит', hp: 60, speed: 2.2, dmg: 8, range: 1.5, cd: 1.3, wall: 8 },
-  archer: { name: 'Бандит с луком', hp: 50, speed: 2.2, dmg: 7, range: 7, cd: 2.2, wall: 4 },
-  cutter: { name: 'Резак', hp: 80, speed: 2.8, dmg: 12, range: 1.5, cd: 1.3, wall: 8, robot: true },
-  hulk: { name: 'Бронеход', hp: 220, speed: 1.1, dmg: 14, range: 5, cd: 2.6, wall: 14, robot: true },
-  sniper: { name: 'Стрелец', hp: 60, speed: 1.6, dmg: 12, range: 11, cd: 3, wall: 3, robot: true },
-  ram: { name: 'Таран', hp: 120, speed: 1.6, dmg: 9, range: 1.5, cd: 1.5, wall: 45, robot: true },
-  beast: { name: 'Бешеный зверь', hp: 35, speed: 3, dmg: 6, range: 1.5, cd: 1.2, wall: 2 },
+  bandit: { w: 'spear', name: 'Бандит', hp: 60, speed: 2.2, dmg: 8, range: 1.5, cd: 1.3, wall: 8 },
+  archer: { w: 'bow', name: 'Бандит с луком', hp: 50, speed: 2.2, dmg: 7, range: 7, cd: 2.2, wall: 4 },
+  cutter: { w: 'sword', name: 'Резак', hp: 80, speed: 2.8, dmg: 12, range: 1.5, cd: 1.3, wall: 8, robot: true },
+  hulk: { w: 'shotgun', name: 'Бронеход', hp: 220, speed: 1.1, dmg: 14, range: 5, cd: 2.6, wall: 14, robot: true },
+  sniper: { w: 'laser', name: 'Стрелец', hp: 60, speed: 1.6, dmg: 12, range: 11, cd: 3, wall: 3, robot: true },
+  ram: { w: 'fist', name: 'Таран', hp: 120, speed: 1.6, dmg: 9, range: 1.5, cd: 1.5, wall: 45, robot: true },
+  beast: { w: 'bite', name: 'Бешеный зверь', hp: 35, speed: 3, dmg: 6, range: 1.5, cd: 1.2, wall: 2 },
 };
 
 export const BUILDING_HP = { [O.WALL]: 100, [O.SWALL]: 220, [O.DOOR]: 80, [O.SANDBAG]: 90, [O.TURRET]: 120, [O.CANNON]: 150 };
@@ -31,11 +35,7 @@ const pos = (i) => ({ x: i % W, y: (i / W) | 0 });
 
 export const warKey = (a, b) => (a < b ? `${a}-${b}` : `${b}-${a}`);
 export const hostile = (g, a, b) => {
-  if (a === b) return false;
-  const allied = g.allies.has(warKey(a, b));
-  // на того, кто несёт артефакт, нападают без предупреждения все, кроме союзников
-  const art = g.artifact?.colony;
-  if (art >= 0 && (art === a || art === b)) return !allied;
+  if (a === b || g.allies.has(warKey(a, b))) return false;
   const w = g.wars.get(warKey(a, b));
   return !!w && g.time >= w.at;
 };
@@ -90,10 +90,15 @@ export function hurt(g, c, p, n) {
   }
 }
 
-function hit(g, from, target, dmg) {
-  g.shots.push([from.x, from.y, target.x, target.y]);
-  if (target.cell != null) return damageBuilding(g, target.cell, dmg);
-  if (covered(g, target.u) && dist(from, target.u) > 2 && g.r() < 0.5) return;
+// w — чем бьют: по нему клиент выбирает звук, трассер и вспышку
+function hit(g, from, target, dmg, w) {
+  from.shotAt = g.time;
+  if (target.x !== from.x) from.face = Math.sign(target.x - from.x);
+  g.shots.push([from.x, from.y, target.x, target.y, w]);
+  if (target.cell != null) { g.fx.push(['hit', target.x, target.y, 'wall']); return damageBuilding(g, target.cell, dmg); }
+  if (covered(g, target.u) && dist(from, target.u) > 2 && g.r() < 0.5) return g.fx.push(['hit', target.x, target.y, 'cover']);
+  const metal = target.u.bot || FOES[target.u.kind]?.robot;
+  g.fx.push(['hit', target.x, target.y, metal ? 'oil' : 'blood']);
   if (target.c) hurt(g, target.c, target.u, dmg);
   else target.u.hp -= dmg;
 }
@@ -147,7 +152,7 @@ export function fight(g, c, p) {
     else if (target.u?.downed && dist(p, target) <= 1.6) { capture(g, c, target.c, target.u); p.goal = null; return true; }
     else if (dist(p, target) <= (target.u?.downed ? 1.6 : w.range) && (target.cell != null || clear(g, p, target))) {
       p.path = [];
-      if (!p.cool && !target.u?.downed) { hit(g, p, target, w.dmg * (0.8 + p.skills.fight * 0.06)); p.cool = w.cd; g.gain(p, 'fight'); }
+      if (!p.cool && !target.u?.downed) { hit(g, p, target, w.dmg * (0.8 + p.skills.fight * 0.06), p.weapon); p.cool = w.cd; g.gain(p, 'fight'); }
       return true;
     } else if (!p.path.length && g.time >= (p.repath || 0)) {
       p.repath = g.time + 1;
@@ -161,7 +166,7 @@ export function fight(g, c, p) {
   if (dist(p, t) <= w.range) {
     if (!p.drafted) { g.drop(c, p); p.state = 'защищается'; }
     else p.path = [];
-    if (!p.cool) { hit(g, p, t, w.dmg * (0.8 + p.skills.fight * 0.06)); p.cool = w.cd; g.gain(p, 'fight'); }
+    if (!p.cool) { hit(g, p, t, w.dmg * (0.8 + p.skills.fight * 0.06), p.weapon); p.cool = w.cd; g.gain(p, 'fight'); }
     return true;
   }
   return false;
@@ -190,7 +195,7 @@ function tickFoe(g, f) {
   if (!goal) return void (f.leave = Math.min(f.leave, g.time + 5));
   if (bd <= k.range && clear(g, f, goal)) {
     f.path = [];
-    if (!f.cool) { hit(g, f, { x: goal.x, y: goal.y, u: goal, c }, k.dmg); f.cool = k.cd; }
+    if (!f.cool) { hit(g, f, { x: goal.x, y: goal.y, u: goal, c }, k.dmg, k.w); f.cool = k.cd; }
     return;
   }
   // сначала обход, а если база закрыта — путь сквозь постройки, их ломают по дороге
@@ -204,10 +209,11 @@ function tickFoe(g, f) {
   if (next == null) return;
   if (g.obj[next] === O.DOOR || solid(g.obj[next])) {
     if (g.owner[next] < 0) return void (f.path = []);
-    if (!f.cool) { damageBuilding(g, next, k.wall); f.cool = k.cd; }
+    if (!f.cool) { damageBuilding(g, next, k.wall); g.fx.push(['hit', next % W, (next / W) | 0, 'wall']); f.cool = k.cd; }
     return;
   }
   const t = pos(next), dx = t.x - f.x, dy = t.y - f.y, d = Math.hypot(dx, dy), v = k.speed * DT;
+  if (Math.abs(dx) > 0.05) f.face = Math.sign(dx);
   if (d <= v) { f.x = t.x; f.y = t.y; f.path.shift(); }
   else { f.x += (dx / d) * v; f.y += (dy / d) * v; }
 }
@@ -227,13 +233,14 @@ function tickDefenses(g) {
       const step = units.find((e) => enemy(owner, e) && cellOf(e.u) === i);
       if (!step) continue;
       const hitAll = o === O.MINE ? units.filter((e) => enemy(owner, e) && dist(at, e.u) <= 2) : [step];
-      for (const e of hitAll) hit(g, at, { x: e.u.x, y: e.u.y, u: e.u, c: e.c }, o === O.MINE ? 55 : 30);
+      if (o === O.MINE) g.fx.push(['boom', at.x, at.y]); else g.fx.push(['hit', at.x, at.y, 'trap']);
+      for (const e of hitAll) hit(g, at, { x: e.u.x, y: e.u.y, u: e.u, c: e.c }, o === O.MINE ? 55 : 30, 'trap');
       g.set(i, 0);
       g.devices.delete(i);
       continue;
     }
     d.cool = Math.max(0, d.cool - DT);
-    if (d.cool || c.flare > g.time) continue;
+    if (d.cool || c.flare > g.time || (o === O.TURRET && !g.powered[i])) continue;
     const cannon = o === O.CANNON, range = cannon ? 15 : 8;
     let best = null, bd = range;
     for (const e of units) if (enemy(owner, e) && e.u.hp > 0 && dist(at, e.u) < bd && (cannon || clear(g, at, e.u))) { bd = dist(at, e.u); best = e; }
@@ -251,9 +258,10 @@ function tickDefenses(g) {
     if (!target) { d.cool = 0.5; continue; }
     if (cannon) {
       if (c.stock.metal < 1) { d.cool = 2; continue; }
-      c.stock.metal -= 1;
+      g.take(c, { metal: 1 });
     }
-    hit(g, at, target, cannon ? 45 : 8);
+    if (cannon) g.fx.push(['boom', target.x, target.y]);
+    hit(g, at, target, cannon ? 45 : 8, cannon ? 'cannon' : 'turret');
     d.cool = cannon ? 6 : 1.4;
   }
 }
@@ -270,9 +278,10 @@ export function tickCombat(g) {
   for (const f of g.foes) {
     if (f.hp > 0 || f.gone) continue;
     const c = g.colonies[f.target];
-    if (FOES[f.kind].robot) c.stock.metal += 6;
+    g.fx.push(['die', f.x, f.y, FOES[f.kind].robot ? 'bot' : '']);
+    if (FOES[f.kind].robot) { g.place('scrap', 6, f.x, f.y, -1); g.place('parts', 2, f.x, f.y, -1); }
     else if (f.kind !== 'beast' && g.r() < 0.35) c.weapons.push(f.kind === 'archer' ? 'bow' : 'spear');
-    else if (f.kind === 'beast') c.stock.raw += 4;
+    else if (f.kind === 'beast') g.place('raw', 4, f.x, f.y, -1);
   }
   g.foes = g.foes.filter((f) => f.hp > 0);
 }

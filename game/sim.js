@@ -5,6 +5,9 @@ import { findPath, walkable } from './path.js';
 import { DT } from './const.js';
 import { WEAPONS, BUILDING_HP, fight, hurt, declareWar, tickCombat, hostile } from './combat.js';
 import { OFFERS, tickStory } from './events.js';
+import { RECIPES } from './crafts.js';
+import { initItems, setItem, place, canPay, take, receive, setZone, setRoof, haulTargets, pickUp, putDown, dropCarry, itemOrder, tickItems } from './items.js';
+import { initPower, tickPower, needsPower } from './power.js';
 import { has, lockedBy, pickTech, research, makeFactions, factionCommand, playerCommand, allied, tickDiplo } from './diplo.js';
 export { DT };
 export const DAY = 240, SEASON = 600;  // длина дня и сезона
@@ -13,31 +16,55 @@ export const WEATHER = { clear: 'Ясно', clouds: 'Облачно', rain: 'Д�
 const SKY = [['clear', 'clouds', 'rain', 'fog'], ['clear', 'clear', 'clouds', 'storm'], ['clouds', 'rain', 'fog', 'clear'], ['snow', 'clouds', 'clear', 'snow']];
 const TEMP = [12, 25, 9, -9];
 const CROP_TIME = 240;
-export const WORKS = ['build', 'chop', 'mine', 'farm', 'cook', 'hunt', 'craft', 'research'];
+export const WORKS = ['build', 'chop', 'mine', 'farm', 'cook', 'hunt', 'craft', 'research', 'haul'];
 const SKILLS = [...WORKS, 'fight'];
 export const MATCH = 3600;
 
+// layer: wire — провод в отдельном слое; water — только по воде
 export const BUILD = {
   wall: { o: O.WALL, cost: { wood: 4 }, work: 3 },
   swall: { o: O.SWALL, cost: { stone: 4 }, work: 5 },
   door: { o: O.DOOR, cost: { wood: 6 }, work: 4 },
   floor: { o: O.FLOOR, cost: { wood: 1 }, work: 1.5 },
+  tile: { o: O.TILE, cost: { stone: 2 }, work: 2.5 },
+  mfloor: { o: O.MFLOOR, cost: { metal: 1 }, work: 2 },
   bed: { o: O.BED, cost: { wood: 15 }, work: 8 },
   table: { o: O.TABLE, cost: { wood: 12 }, work: 6 },
+  torch: { o: O.TORCH, cost: { wood: 3 }, work: 2 },
+  grave: { o: O.GRAVE, cost: {}, work: 6 },
   stove: { o: O.STOVE, cost: { stone: 15, metal: 5 }, work: 10 },
+  estove: { o: O.ESTOVE, cost: { metal: 25, parts: 2 }, work: 12 },
   farm: { o: O.FARM, cost: {}, work: 3 },
   game: { o: O.GAME, cost: { wood: 10, metal: 2 }, work: 6 },
-  torch: { o: O.TORCH, cost: { wood: 3 }, work: 2 },
+  horseshoe: { o: O.HORSESHOE, cost: { metal: 4 }, work: 3 },
+  tv: { o: O.TV, cost: { metal: 20, parts: 3 }, work: 10 },
   workshop: { o: O.WORKSHOP, cost: { wood: 20, stone: 10 }, work: 10 },
+  forge1: { o: O.FORGE1, cost: { stone: 30, metal: 20, parts: 2 }, work: 16 },
+  forge2: { o: O.FORGE2, cost: { stone: 20, metal: 40, parts: 6 }, work: 22 },
+  forge3: { o: O.FORGE3, cost: { metal: 60, parts: 12 }, work: 30 },
+  recycler: { o: O.RECYCLER, cost: { stone: 20, metal: 10 }, work: 12 },
+  bench: { o: O.BENCH, cost: { wood: 25, metal: 5 }, work: 10 },
   sandbag: { o: O.SANDBAG, cost: { stone: 3 }, work: 2 },
   trap: { o: O.TRAP, cost: { wood: 8 }, work: 4 },
-  mine_: { o: O.MINE, cost: { metal: 8 }, work: 5 },
-  turret: { o: O.TURRET, cost: { metal: 25, stone: 10 }, work: 14 },
-  cannon: { o: O.CANNON, cost: { metal: 40, stone: 30 }, work: 22 },
-  bench: { o: O.BENCH, cost: { wood: 25, metal: 5 }, work: 10 },
+  mine_: { o: O.MINE, cost: { metal: 8, parts: 1 }, work: 5 },
+  turret: { o: O.TURRET, cost: { metal: 25, stone: 10, parts: 3 }, work: 14 },
+  cannon: { o: O.CANNON, cost: { metal: 40, stone: 30, parts: 6 }, work: 22 },
+  solar: { o: O.SOLAR, cost: { metal: 20, parts: 3 }, work: 14 },
+  wind: { o: O.WIND, cost: { wood: 30, metal: 10, parts: 2 }, work: 14 },
+  gen: { o: O.GEN, cost: { metal: 25, parts: 2 }, work: 12 },
+  battery: { o: O.BATTERY, cost: { metal: 15, parts: 3 }, work: 10 },
+  lamp: { o: O.LAMP, cost: { metal: 3, parts: 1 }, work: 3 },
+  wire: { wire: 1, cost: { metal: 1 }, work: 1 },
+  hwire: { wire: 2, cost: { metal: 2 }, work: 2 },
+  wwire: { wire: 3, cost: { metal: 3 }, work: 3, water: true },
 };
-const BUILT = new Set([...Object.values(BUILD).map((b) => b.o), O.CROP]);
-const KIND_OF = Object.fromEntries(Object.entries(BUILD).map(([k, b]) => [b.o, k]));
+const BUILT = new Set([...Object.values(BUILD).map((b) => b.o).filter(Boolean), O.CROP, O.GRAVE_FULL]);
+const FLOOR_TYPES = new Set([O.FLOOR, O.TILE, O.MFLOOR]);
+const FUN = { [O.GAME]: 8, [O.HORSESHOE]: 5, [O.TV]: 11 };
+// что добывается киркой и что даёт
+const MINED = new Map([[O.ROCK, { stone: 6 }], [O.ORE, { metal: 8 }], [O.DEPOSIT, { parts: 3, stone: 2 }], [O.SCRAP, { scrap: 6 }], [O.RUIN, { stone: 3 }]]);
+const KIND_OF = Object.fromEntries(Object.entries(BUILD).filter(([, b]) => b.o).map(([k, b]) => [b.o, k]));
+KIND_OF[O.GRAVE_FULL] = 'grave';
 KIND_OF[O.CROP] = 'farm';
 
 const NAMES = ['Арт', 'Вера', 'Глеб', 'Дина', 'Егор', 'Жанна', 'Захар', 'Инга', 'Кир', 'Лада', 'Марк', 'Нина', 'Олег', 'Рита', 'Саша', 'Тимур', 'Уля', 'Фёдор', 'Эля', 'Юра', 'Яна', 'Борис', 'Клим', 'Мила'];
@@ -68,18 +95,26 @@ export class Game {
     this.devices = new Map();      // ловушки, мины, турели, пушки
     this.foes = [];
     this.shots = [];
+    this.fx = [];                  // события для звуков и частиц у игроков
     this.wars = new Map();
     this.allies = new Set();
     this.artifact = null;
-    this.winner = null;
+    this.fuel = new Map();
+    initItems(this);
+    initPower(this);
     this.crops = new Map();        // клетка грядки -> сколько выросло, 0..1
     this.weather = 'clear';
     this.nextWeather = 90;
     this.animals = [];
     this.colonies = players.map((name, i) => this.makeColony(name, i, Math.floor((i * SPAWNS.length) / players.length)));
-    for (const c of this.colonies) this.see(c);
-    this.held = this.colonies.map(() => 0);
     makeFactions(this);
+    // стартовый склад 4x3 с припасами
+    for (const c of this.colonies) {
+      const cells = [];
+      for (let dy = 2; dy <= 4; dy++) for (let dx = -2; dx <= 1; dx++) cells.push((c.spawn.y + dy) * W + c.spawn.x + dx);
+      setZone(this, c, cells, true);
+      receive(this, c, { wood: 80, stone: 30, metal: 20, parts: 4, raw: 12, meal: 10 });
+    }
     for (let k = 0; k < 60; k++) this.spawnAnimal();
   }
 
@@ -87,18 +122,23 @@ export class Game {
     const s = SPAWNS[at];
     const c = {
       id: i, name, spawn: s, colonists: [],
-      stock: { wood: 60, stone: 20, metal: 10, raw: 10, meal: 8, coins: 20 },
+      stock: { wood: 0, stone: 0, metal: 0, parts: 0, scrap: 0, raw: 0, meal: 0, coins: 20 }, zoneCells: new Set(), power: { prod: 0, use: 0, stored: 0, cap: 0 },
       tech: { done: new Set(), current: null, points: {} }, proposals: new Set(), drones: 0,
       crafts: [], weapons: [], nextEvent: 240 + i * 7, frost: 0, flare: 0, caravan: 0,
       jobs: new Map(),                 // клетка -> {type, kind?, done, by}
-      explored: new Uint8Array(W * H), fresh: [], visible: new Uint8Array(W * H),
       log: [], nextArrival: 300, places: new Map(),  // тип постройки -> клетки
     };
     for (let k = 0; k < 3; k++) this.addColonist(c, s.x - 1 + k, s.y);
+    this.colonyStart = this.colonyStart || [];
+    this.colonyStart.push(c);
     return c;
   }
 
   pick(a) { return a[(this.r() * a.length) | 0]; }
+  take(c, cost) { take(this, c, cost); }
+  receive(c, goods) { receive(this, c, goods); }
+  place(r, n, x, y, by, extra) { return place(this, r, n, x, y, by, extra); }
+  isRoofed(x, y) { return this.roof[Math.round(y) * W + Math.round(x)] >= 0; }
 
   addColonist(c, x, y) {
     const skills = {};
@@ -168,11 +208,18 @@ export class Game {
       const lock = lockedBy(c, m.kind);
       if (lock) return lock;
       let foreign = false;
+      const b = BUILD[m.kind];
       for (const i of cells) {
-        if (!c.explored[i] || this.terrain[i] === T.WATER) continue;
+        if ((this.terrain[i] === T.WATER) !== !!b.water) continue;
         const o = this.obj[i];
-        const onFloor = o === O.FLOOR && this.owner[i] === pid && m.kind !== 'floor';
+        if (b.wire) {
+          if (this.wire[i] || (this.owner[i] >= 0 && this.owner[i] !== pid) || (o && !BUILT.has(o) && solid(o))) continue;
+          c.jobs.set(i, { type: 'build', kind: m.kind, done: 0, by: 0 });
+          continue;
+        }
+        const onFloor = FLOOR_TYPES.has(o) && this.owner[i] === pid && !FLOOR_TYPES.has(b.o);
         if (o && !onFloor) continue;
+        if (solid(b.o) && this.items.has(i)) continue;
         if (m.kind === 'farm' && (this.terrain[i] === T.SNOW || this.terrain[i] === T.SAND)) continue;
         if (this.nearForeign(pid, i) || VILLAGES.some((v) => Math.hypot(v.x - (i % W), v.y - ((i / W) | 0)) < 9)) { foreign = true; continue; }
         c.jobs.set(i, { type: 'build', kind: m.kind, done: 0, by: 0 });
@@ -180,12 +227,20 @@ export class Game {
       if (foreign) return 'Слишком близко к чужим постройкам или деревне';
     } else if (m.t === 'mark') {
       for (const i of cells) {
-        if (!c.explored[i]) continue;
         const o = this.obj[i];
-        const type = o === O.TREE ? 'chop' : o === O.ROCK || o === O.ORE ? 'mine' : o === O.BUSH ? 'gather' : null;
+        const type = o === O.TREE ? 'chop' : MINED.has(o) ? 'mine' : o === O.BUSH ? 'gather' : null;
         if (type) c.jobs.set(i, { type, done: 0, by: 0 });
-        else if (BUILT.has(o) && this.owner[i] === pid) c.jobs.set(i, { type: 'remove', done: 0, by: 0 });
       }
+    } else if (m.t === 'remove') {
+      for (const i of cells) {
+        if ((BUILT.has(this.obj[i]) && this.owner[i] === pid) || (this.wire[i] && this.wireOwner[i] === pid)) c.jobs.set(i, { type: 'remove', done: 0, by: 0 });
+      }
+    } else if (m.t === 'zone' || m.t === 'unzone') {
+      setZone(this, c, cells, m.t === 'zone');
+    } else if (m.t === 'roof' || m.t === 'unroof') {
+      setRoof(this, c, cells, m.t === 'roof');
+    } else if (m.t === 'forbid' || m.t === 'allow' || m.t === 'haul') {
+      itemOrder(this, c, cells, m.t);
     } else if (m.t === 'cancel') {
       for (const i of cells) c.jobs.delete(i);
     } else if (m.t === 'hunt') {
@@ -197,7 +252,7 @@ export class Game {
       const path = this.route(c, p, m.to, false, 20000);
       if (!path) return 'Туда не пройти';
       this.drop(c, p);
-      p.order = p.drafted ? null : { t: 30 };
+      p.order = null;
       p.goal = null;
       p.path = path;
     } else if (m.t === 'draft' && Array.isArray(m.ids)) {
@@ -210,20 +265,22 @@ export class Game {
     } else if (m.t === 'attack' && Array.isArray(m.ids)) {
       const goal = Number.isInteger(m.unit) ? { unit: m.unit } : inMap(m.cell) ? { cell: m.cell } : null;
       for (const p of c.colonists) if (goal && p.drafted && m.ids.includes(p.id)) { p.goal = goal; p.path = []; p.repath = 0; }
-    } else if (m.t === 'craft' && Object.hasOwn(WEAPONS, m.kind) && WEAPONS[m.kind].cost) {
+    } else if (m.t === 'craft' && Object.hasOwn(RECIPES, m.kind)) {
       const lock = lockedBy(c, m.kind);
       if (lock) return lock;
-      if (c.crafts.length < 10) c.crafts.push({ kind: m.kind, done: 0, by: 0 });
+      if (c.crafts.length >= 20) return 'Очередь заданий заполнена';
+      c.crafts.push({ kind: m.kind, done: 0, by: 0, id: this.nextId++ });
     } else if (m.t === 'uncraft') {
-      c.crafts.pop();
+      const k = c.crafts.findIndex((q) => q.id === m.id);
+      if (k >= 0) c.crafts.splice(k, 1);
     } else if (m.t === 'war' && Number.isInteger(m.target) && m.target >= 0 && m.target < this.colonies.length) {
       return declareWar(this, pid, m.target);
     } else if (m.t === 'trade') {
       const o = Number.isInteger(m.offer) ? OFFERS[m.offer] : null;
       if (!o || c.caravan < this.time) return;
-      if (!Object.entries(o.give).every(([r, n]) => c.stock[r] >= n)) return 'Не хватает на сделку';
-      for (const [r, n] of Object.entries(o.give)) c.stock[r] -= n;
-      for (const [r, n] of Object.entries(o.get || {})) c.stock[r] += n;
+      if (!canPay(c, o.give)) return 'Не хватает на сделку';
+      take(this, c, o.give);
+      receive(this, c, o.get || {});
       if (o.weapon) c.weapons.push(o.weapon);
     } else if (m.t === 'tech') {
       return pickTech(this, c, m.id);
@@ -267,6 +324,8 @@ export class Game {
 
   drop(c, p) {
     if (p.job?.ref && p.job.ref.by === p.id) p.job.ref.by = 0;
+    if (p.job?.type === 'haul') { const it = this.items.get(p.job.at); if (it?.res === p.id) setItem(this, p.job.at, { ...it, res: 0 }); }
+    if (p.carry) dropCarry(this, p);
     p.job = null;
     p.path = [];
     p.timer = 0;
@@ -278,12 +337,12 @@ export class Game {
     const step = Math.round(this.time / DT);
     for (const c of this.colonies) {
       for (const p of c.colonists) if (!p.dead) this.tickColonist(c, p, step);
-      if (step % 10 === p0(c.id)) this.see(c);
       if (step % 10 === 0) this.tickColony(c);
     }
     this.tickAnimals();
     tickCombat(this);
     tickDiplo(this);
+    if (step % 10 === 5) { tickPower(this); tickItems(this); }
     if (step % 10 === 0) this.grow();
     if (step % 100 === 0) {
       if (this.animals.length < 60) this.spawnAnimal();
@@ -296,8 +355,8 @@ export class Game {
   }
 
   get season() { return Math.floor(this.time / SEASON) % 4; }
-  // сутки начинаются в 6 утра, ночь с 22 до 5
-  get hour() { return Math.floor(6 + ((this.time % DAY) / DAY) * 24) % 24; }
+  // сутки начинаются в 8 утра, ночь с 22 до 5
+  get hour() { return Math.floor(8 + ((this.time % DAY) / DAY) * 24) % 24; }
   get night() { return this.hour >= 22 || this.hour < 5; }
   get temp() {
     const t = TEMP[this.season] + (this.night ? -6 : 3) + (this.weather === 'rain' || this.weather === 'storm' ? -3 : 0);
@@ -318,7 +377,6 @@ export class Game {
     const alive = c.colonists.filter((p) => !p.dead && !p.prisoner && !p.bot).length;
     tickStory(this, c);
     this.arm(c);
-    this.loot(c);
     if (this.time >= c.nextArrival) {
       c.nextArrival = this.time + 300;
       const beds = c.places.get(O.BED)?.size ?? 0;
@@ -334,12 +392,13 @@ export class Game {
     if (c.restart && this.time >= c.restart) {
       c.restart = 0;
       c.colonists = c.colonists.filter((p) => !p.dead && !p.bot);
-      c.stock.meal += 5;
+      receive(this, c, { meal: 5 });
       for (let k = 0; k < 2; k++) this.addColonist(c, c.spawn.x + k, c.spawn.y);
     }
   }
 
   tickColonist(c, p, step) {
+    p.lastTick = this.time;
     const tr = TRAITS[p.trait] ?? { speed: 1.1, work: 1, mood: 0 };
     const med = has(c, 'medicine') ? 2 : 1;
     if (p.sick > 0) p.sick -= DT * med * (p.state === 'спит' ? 2 : 1);
@@ -381,8 +440,11 @@ export class Game {
     p.food = clamp(p.food - DT * 0.28 * (tr.hunger ?? 1) * (sleeping ? 0.5 : 1));
     if (!sleeping) p.rest = clamp(p.rest - DT * 0.3 * (tr.tired ?? 1) * (this.night ? 1.6 : 1));
     p.fun = clamp(p.fun - DT * 0.15);
-    p.comfort = clamp(p.comfort - DT * (this.temp < 0 && this.obj[Math.round(p.y) * W + Math.round(p.x)] !== O.FLOOR ? 0.3 : 0.12));
-    const target = clamp((p.food + p.rest + p.fun + p.comfort) / 4 + 10 + tr.mood - (this.season === 3 ? 8 : 0));
+    const outside = !this.isRoofed(p.x, p.y);
+    const harsh = outside && (this.temp < 0 || this.weather === 'rain' || this.weather === 'storm' || this.weather === 'snow');
+    p.comfort = clamp(p.comfort - DT * (harsh ? 0.35 : 0.12));
+    // непогребённые свои рядом давят на настроение
+    if (step % 20 === p.id % 20) p.grief = [...this.items].some(([i, it]) => it.r === 'corpse' && it.colony === c.id && Math.hypot((i % W) - p.x, ((i / W) | 0) - p.y) < 10) ? 1 : 0;    const target = clamp((p.food + p.rest + p.fun + p.comfort) / 4 + 10 + tr.mood - (this.season === 3 ? 8 : 0) - (p.grief ? 15 : 0));
     p.mood += (target - p.mood) * DT * 0.05;
     if (p.food <= 0) p.hp -= DT * 1.5;
     else if (p.hp < 100 && p.food > 30) p.hp = clamp(p.hp + DT * 0.4);
@@ -427,10 +489,11 @@ export class Game {
     const dx = nx - p.x, dy = ny - p.y, d = Math.hypot(dx, dy);
     let v = 3 * tr.speed * DT;
     if (p.injuries.some((w) => w.part.endsWith('нога'))) v *= 0.7;
-    if (this.obj[next] === O.FLOOR) v *= 1.2;
+    if (FLOOR_TYPES.has(this.obj[next])) v *= 1.2;
     if (this.terrain[next] === T.SNOW) v *= 0.75;
     if (p.food < 10 || p.rest < 10) v *= 0.7;
     p.state = p.job ? p.state : p.breakT > 0 ? 'нервный срыв' : p.drafted ? 'в бою' : 'идёт';
+    if (Math.abs(dx) > 0.05) p.face = Math.sign(dx);
     if (d <= v) { p.x = nx; p.y = ny; p.path.shift(); }
     else { p.x += (dx / d) * v; p.y += (dy / d) * v; }
   }
@@ -454,6 +517,7 @@ export class Game {
     p.timer = 0;
     p.state = job.label;
     if (job.ref) job.ref.by = p.id;
+    if (job.type === 'haul') { const it = this.items.get(job.at); if (it) it.res = p.id; }
     return true;
   }
 
@@ -477,8 +541,14 @@ export class Game {
       return;
     }
     if (p.fun < 30) {
-      const g = this.nearest(c, p, O.GAME);
-      if (g >= 0 && this.go(c, p, { type: 'play', at: g, label: 'отдыхает' }, true)) return;
+      let best = -1, bd = 1e9;
+      for (const o of [O.GAME, O.HORSESHOE, O.TV]) {
+        const at = this.nearest(c, p, o);
+        if (at < 0 || (o === O.TV && !this.powered[at])) continue;
+        const d = Math.abs((at % W) - p.x) + Math.abs(((at / W) | 0) - p.y) - FUN[o];
+        if (d < bd) { bd = d; best = at; }
+      }
+      if (best >= 0 && this.go(c, p, { type: 'play', at: best, label: 'отдыхает' }, true)) return;
     }
     if (this.findWork(c, p)) return;
     p.state = 'свободен';
@@ -505,13 +575,26 @@ export class Game {
       add(work, i, { type: j.type, at: i, ref: j, work, label: LABEL[j.type] }, true);
     }
     if (c.stock.raw > 0 && c.stock.meal < 30) {
-      const s = this.nearest(c, p, O.STOVE);
-      if (s >= 0) add('cook', s, { type: 'cook', at: s, work: 'cook', label: 'готовит' }, true);
+      for (const o of [O.ESTOVE, O.STOVE]) {
+        const s = this.nearest(c, p, o);
+        if (s < 0 || (o === O.ESTOVE && !this.powered[s]) || (o === O.STOVE && c.stock.wood < 1)) continue;
+        add('cook', s, { type: 'cook', at: s, work: 'cook', label: 'готовит' }, true);
+        break;
+      }
     }
-    const craft = c.crafts.find((k) => this.canPay(c, WEAPONS[k.kind].cost) && !c.colonists.some((q) => !q.dead && q.id === k.by && q.job?.ref === k));
-    if (craft) {
-      const at = this.nearest(c, p, O.WORKSHOP);
-      if (at >= 0) add('craft', at, { type: 'craft', at, ref: craft, work: 'craft', label: 'мастерит' }, true);
+    for (const h of haulTargets(this, c, p, hostile)) {
+      const before = list.length;
+      add('haul', h.at, { type: 'haul', at: h.at, dest: h.dest, work: 'haul', label: 'переносит' }, false);
+      if (h.urgent && list.length > before) list[before].score -= 2000;
+    }
+    // первое задание из очереди, для которого есть станок, ресурсы и свободные руки
+    for (const k of c.crafts) {
+      const rec = RECIPES[k.kind];
+      if (!this.canPay(c, rec.cost) || c.colonists.some((q) => !q.dead && q.id === k.by && q.job?.ref === k)) continue;
+      const at = this.nearest(c, p, rec.bench);
+      if (at < 0 || (needsPower(rec.bench) && !this.powered[at])) continue;
+      add('craft', at, { type: 'craft', at, ref: k, work: 'craft', label: k.kind === 'recycle' ? 'перерабатывает' : 'куёт' }, true);
+      break;
     }
     if (c.tech.current) {
       const at = this.nearest(c, p, O.BENCH);
@@ -525,7 +608,7 @@ export class Game {
     // мало еды: собирают ягоды без приказа
     if (c.stock.meal + c.stock.raw < 6 && p.prio.farm) {
       let best = -1, bd = 40;
-      for (let i = 0; i < W * H; i++) if (this.obj[i] === O.BUSH && c.explored[i] && !c.jobs.has(i) && dist(i) < bd) { bd = dist(i); best = i; }
+      for (let i = 0; i < W * H; i++) if (this.obj[i] === O.BUSH && !c.jobs.has(i) && dist(i) < bd) { bd = dist(i); best = i; }
       if (best >= 0) c.jobs.set(best, { type: 'gather', done: 0, by: 0 });
     }
     list.sort((a, b) => a.score - b.score);
@@ -537,7 +620,7 @@ export class Game {
   }
 
   canPay(c, cost) {
-    return Object.entries(cost).every(([r, n]) => c.stock[r] >= n);
+    return canPay(c, cost);
   }
 
   afford(c, kind) {
@@ -547,8 +630,10 @@ export class Game {
   kill(c, p, how) {
     p.dead = true;
     this.drop(c, p);
-    if (p.bot) return this.say(c, `${p.name} ${how}`);
-    if (p.weapon !== 'fist') c.weapons.push(p.weapon);
+    if (p.bot) { this.fx.push(['die', p.x, p.y, 'bot']); return this.say(c, `${p.name} ${how}`); }
+    if (p.weapon !== 'fist' && p.weapon !== 'relic') c.weapons.push(p.weapon);
+    this.fx.push(['die', p.x, p.y]);
+    if (!p.prisoner) place(this, 'corpse', 1, p.x, p.y, -1, { name: p.name, colony: c.id, born: this.time });
     this.say(c, `${p.name} ${how}`);
     for (const q of c.colonists) if (!q.dead) q.mood = clamp(q.mood - 20);
   }
@@ -565,28 +650,6 @@ export class Game {
     if (old !== 'fist') c.weapons.push(old);
   }
 
-  // грабёж: боец стоит у чужой мебели, а защитников рядом нет
-  loot(c) {
-    for (const p of c.colonists) {
-      if (p.dead || p.downed || !p.drafted) continue;
-      for (const k of this.colonies) {
-        if (k === c || !hostile(this, c.id, k.id)) continue;
-        if (k.colonists.some((q) => !q.dead && !q.downed && Math.hypot(q.x - p.x, q.y - p.y) < 8)) continue;
-        const x = Math.round(p.x), y = Math.round(p.y);
-        const near = [-W - 1, -W, -W + 1, -1, 0, 1, W - 1, W, W + 1].some((d) => {
-          const i = y * W + x + d;
-          return this.owner[i] === k.id && (this.obj[i] === O.BED || this.obj[i] === O.STOVE || this.obj[i] === O.TABLE || this.obj[i] === O.WORKSHOP);
-        });
-        if (!near) continue;
-        for (const r of Object.keys(k.stock)) {
-          const n = Math.min(k.stock[r], 3);
-          k.stock[r] -= n; c.stock[r] += n;
-        }
-        p.state = 'грабит';
-      }
-    }
-  }
-
   gain(p, work) {
     p.xp[work] = (p.xp[work] ?? 0) + 1;
     if (p.xp[work] >= p.skills[work] * 3 && p.skills[work] < 20) {
@@ -599,23 +662,25 @@ export class Game {
     const j = p.job;
     p.state = j.label;
     p.timer += DT;
+    if (j.at >= 0 && (j.at % W) !== Math.round(p.x)) p.face = Math.sign((j.at % W) - p.x);
     const finish = () => this.drop(c, p);
     if (j.type === 'sleep') {
       p.rest = clamp(p.rest + DT * (j.bed ? 3 : 1.8));
-      p.comfort = clamp(p.comfort + DT * (j.bed ? 1.5 : -0.3));
+      p.comfort = clamp(p.comfort + DT * (j.bed ? 1.5 : -0.3) + (this.isRoofed(p.x, p.y) ? 0 : -DT * 0.5));
       if (p.rest >= 99 || (!this.night && p.rest > 85) || p.food < 15) finish();
       return;
     }
     if (j.type === 'eat') {
       if (p.timer < 3) return;
-      if (c.stock.meal > 0) { c.stock.meal--; p.food = clamp(p.food + 60); p.fun = clamp(p.fun + 5); }
-      else if (c.stock.raw > 0) { c.stock.raw--; p.food = clamp(p.food + 30); p.mood = clamp(p.mood - 4); }
+      if (c.stock.meal > 0) { take(this, c, { meal: 1 }); p.food = clamp(p.food + 60); p.fun = clamp(p.fun + 5); }
+      else if (c.stock.raw > 0) { take(this, c, { raw: 1 }); p.food = clamp(p.food + 30); p.mood = clamp(p.mood - 4); }
       if (j.table) p.comfort = clamp(p.comfort + 30);
       return finish();
     }
     if (j.type === 'play') {
-      p.fun = clamp(p.fun + DT * 8);
-      if (p.fun >= 90 || this.obj[j.at] !== O.GAME) finish();
+      const o = this.obj[j.at];
+      p.fun = clamp(p.fun + DT * (FUN[o] || 0));
+      if (p.fun >= 90 || !FUN[o] || (o === O.TV && !this.powered[j.at])) finish();
       return;
     }
     const speed = tr.work * (0.7 + p.skills[j.work] * 0.1) * (p.mood < 35 ? 0.7 : 1)
@@ -629,21 +694,41 @@ export class Game {
       return;
     }
     if (j.type === 'craft') {
-      const craft = j.ref;
-      if (!c.crafts.includes(craft) || this.obj[j.at] !== O.WORKSHOP || !this.canPay(c, WEAPONS[craft.kind].cost)) return finish();
+      const craft = j.ref, rec = RECIPES[craft.kind];
+      if (!c.crafts.includes(craft) || this.obj[j.at] !== rec.bench || !this.canPay(c, rec.cost) || (needsPower(rec.bench) && !this.powered[j.at])) return finish();
       craft.done += DT * speed;
-      if (craft.done < WEAPONS[craft.kind].work) return;
-      for (const [r, n] of Object.entries(WEAPONS[craft.kind].cost)) c.stock[r] -= n;
+      if (craft.done < rec.work) return;
+      take(this, c, rec.cost);
+      for (const [r, n] of Object.entries(rec.out || {})) place(this, r, n, j.at % W, ((j.at / W) | 0) + 1, c.id);
       c.crafts.splice(c.crafts.indexOf(craft), 1);
-      if (WEAPONS[craft.kind].unit) { const d = this.addBot(c, 'drone'); this.say(c, `Собран ${d.name}`); }
-      else c.weapons.push(craft.kind);
+      if (rec.unit) { const d = this.addBot(c, 'drone'); this.say(c, `Собран ${d.name}`); }
+      else if (!rec.out) { c.weapons.push(craft.kind); this.say(c, `Готово: ${rec.name}`); }
+      this.fx.push(['done', j.at % W, (j.at / W) | 0, 'craft']);
       this.gain(p, 'craft');
       return finish();
     }
+    if (j.type === 'haul') {
+      if (!p.carry) {
+        const it = this.items.get(j.at);
+        if (!it || it.forbid || (it.res && it.res !== p.id)) return finish();
+        pickUp(this, p, j.at);
+        const path = this.route(c, p, j.dest, false);
+        if (!path) return finish();
+        p.path = path;
+        p.timer = 0;
+        return;
+      }
+      putDown(this, c, p, j.dest);
+      this.gain(p, 'haul');
+      return finish();
+    }
     if (j.type === 'cook') {
-      if (this.obj[j.at] !== O.STOVE || c.stock.raw < 1) return finish();
-      if (p.timer * speed < 5) return;
-      c.stock.raw--; c.stock.meal++; this.gain(p, 'cook');
+      const electric = this.obj[j.at] === O.ESTOVE;
+      if ((!electric && this.obj[j.at] !== O.STOVE) || (electric && !this.powered[j.at]) || c.stock.raw < 1 || (!electric && c.stock.wood < 1)) return finish();
+      if (p.timer * speed < (electric ? 3.5 : 5)) return;
+      take(this, c, electric ? { raw: 1 } : { raw: 1, wood: 1 });
+      place(this, 'meal', 1, j.at % W, ((j.at / W) | 0) + 1, c.id);
+      this.gain(p, 'cook');
       return finish();
     }
     if (j.type === 'hunt') {
@@ -651,7 +736,7 @@ export class Game {
       if (!a || Math.hypot(a.x - p.x, a.y - p.y) > 2.5) return finish();
       if (p.timer * speed < 4) return;
       this.animals.splice(this.animals.indexOf(a), 1);
-      c.stock.raw += 8; this.gain(p, 'hunt');
+      place(this, 'raw', 8, a.x, a.y, c.id); this.gain(p, 'hunt');
       return finish();
     }
     // работы по клетке
@@ -661,27 +746,38 @@ export class Game {
     const o = this.obj[i];
     const need = job.type === 'build' ? BUILD[job.kind].work : job.type === 'gather' || job.type === 'harvest' ? 3 : job.type === 'remove' ? 2 : 6;
     if (job.done < need) return;
-    if (job.type === 'chop' && o === O.TREE) { this.set(i, 0); c.stock.wood += 12; }
-    else if (job.type === 'mine' && (o === O.ROCK || o === O.ORE)) {
+    if (job.type === 'chop' && o === O.TREE) { this.set(i, 0); place(this, 'wood', 12, i % W, (i / W) | 0, c.id); this.fx.push(['done', i % W, (i / W) | 0, 'tree']); }
+    else if (job.type === 'mine' && MINED.has(o)) {
       this.set(i, 0);
-      if (o === O.ORE) c.stock.metal += 8; else c.stock.stone += 6;
-    } else if (job.type === 'gather' && o === O.BUSH) { this.set(i, O.BUSH_EMPTY); c.stock.raw += 4; }
-    else if (job.type === 'remove' && this.owner[i] === c.id) {
-      for (const [r, n] of Object.entries(BUILD[KIND_OF[o]]?.cost || {})) c.stock[r] += Math.floor(n / 2);
+      for (const [r, n] of Object.entries(MINED.get(o))) place(this, r, n, i % W, (i / W) | 0, c.id);
+      this.fx.push(['done', i % W, (i / W) | 0, o === O.SCRAP ? 'scrap' : 'rock']);
+    } else if (job.type === 'gather' && o === O.BUSH) { this.set(i, O.BUSH_EMPTY); place(this, 'raw', 4, i % W, (i / W) | 0, c.id); }
+    else if (job.type === 'remove' && this.wire[i] && this.wireOwner[i] === c.id && !(this.owner[i] === c.id && BUILT.has(o))) {
+      this.wire[i] = 0; this.wireOwner[i] = -1; this.changed.add(i);
+    } else if (job.type === 'remove' && this.owner[i] === c.id) {
+      for (const [r, n] of Object.entries(BUILD[KIND_OF[o]]?.cost || {})) if (n >= 2) place(this, r, Math.floor(n / 2), i % W, (i / W) | 0, c.id);
       this.set(i, 0);
     } else if (job.type === 'harvest' && o === O.CROP) {
       this.set(i, O.FARM, c.id);
       this.crops.set(i, 0);
-      c.stock.raw += 2;
+      place(this, 'raw', 2, i % W, (i / W) | 0, c.id);
     }
     else if (job.type === 'build') {
       const b = BUILD[job.kind];
+      if (b.wire) {
+        if (!this.afford(c, job.kind)) return finish();
+        take(this, c, b.cost);
+        this.wire[i] = b.wire; this.wireOwner[i] = c.id; this.changed.add(i);
+        this.gain(p, j.work); c.jobs.delete(i); return finish();
+      }
       const occupied = solid(b.o) && this.colonies.some((k) => k.colonists.some((q) => !q.dead && Math.round(q.x) === i % W && Math.round(q.y) === ((i / W) | 0)));
       if (occupied) { p.skip.set(i, this.time + 3); return finish(); }
-      if (this.obj[i] && this.obj[i] !== O.FLOOR) { c.jobs.delete(i); return finish(); }
+      if (this.obj[i] && !FLOOR_TYPES.has(this.obj[i])) { c.jobs.delete(i); return finish(); }
+      if (solid(b.o) && this.items.has(i)) { const it = this.items.get(i); setItem(this, i, null); place(this, it.r, it.n, i % W, ((i / W) | 0) + 1, it.by, it.r === 'corpse' ? { name: it.name, colony: it.colony, born: it.born } : null); }
       if (!this.afford(c, job.kind) || this.nearForeign(c.id, i)) return finish();
-      for (const [r, n] of Object.entries(b.cost)) c.stock[r] -= n;
+      take(this, c, b.cost);
       this.set(i, b.o, c.id);
+      this.fx.push(['done', i % W, (i / W) | 0, 'build']);
     }
     this.gain(p, j.work);
     c.jobs.delete(i);
@@ -719,27 +815,6 @@ export class Game {
       }
     }
   }
-
-  // туман войны: что видят колонисты и факелы
-  see(c) {
-    c.visible.fill(0);
-    const look = (x, y, r) => {
-      for (let dy = -r; dy <= r; dy++) for (let dx = -r; dx <= r; dx++) {
-        const nx = x + dx, ny = y + dy;
-        if (nx < 0 || ny < 0 || nx >= W || ny >= H || dx * dx + dy * dy > r * r) continue;
-        const i = ny * W + nx;
-        c.visible[i] = 1;
-        if (!c.explored[i]) { c.explored[i] = 1; c.fresh.push(i); }
-      }
-    };
-    const r = (this.night ? 8 : 11) - (this.weather === 'fog' ? 4 : this.weather === 'rain' || this.weather === 'snow' ? 2 : 0);
-    for (const k of this.colonies) {
-      if (k !== c && !allied(this, c.id, k.id)) continue;
-      for (const p of k.colonists) if (!p.dead) look(Math.round(p.x), Math.round(p.y), r);
-      for (const i of k.places.get(O.TORCH) || []) look(i % W, (i / W) | 0, 7);
-    }
-  }
 }
 
-const p0 = (id) => id % 10;
 const LABEL = { build: 'строит', remove: 'разбирает', chop: 'рубит', mine: 'копает', gather: 'собирает', harvest: 'собирает урожай' };

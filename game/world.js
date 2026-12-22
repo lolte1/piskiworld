@@ -2,7 +2,8 @@
 export const W = 160, H = 160;
 export const T = { GRASS: 0, FOREST: 1, DIRT: 2, SNOW: 3, SAND: 4, WATER: 5, MOUNTAIN: 6 };
 // объекты на клетке
-export const O = { NONE: 0, TREE: 1, BUSH: 2, ROCK: 3, ORE: 4, BUSH_EMPTY: 5, WALL: 10, DOOR: 11, FLOOR: 12, BED: 13, TABLE: 14, STOVE: 15, FARM: 16, GAME: 17, TORCH: 18, SWALL: 19, SANDBAG: 20, TRAP: 21, MINE: 22, TURRET: 23, CANNON: 24, WORKSHOP: 25, CROP: 26, HUT: 27, FIRE: 28, BENCH: 29 };
+export const O = { NONE: 0, TREE: 1, BUSH: 2, ROCK: 3, ORE: 4, BUSH_EMPTY: 5, WALL: 10, DOOR: 11, FLOOR: 12, BED: 13, TABLE: 14, STOVE: 15, FARM: 16, GAME: 17, TORCH: 18, SWALL: 19, SANDBAG: 20, TRAP: 21, MINE: 22, TURRET: 23, CANNON: 24, WORKSHOP: 25, CROP: 26, HUT: 27, FIRE: 28, BENCH: 29, SCRAP: 30, DEPOSIT: 31, RUIN: 32, FORGE1: 33, FORGE2: 34, FORGE3: 35, RECYCLER: 36,
+  SOLAR: 37, WIND: 38, GEN: 39, BATTERY: 40, LAMP: 41, ESTOVE: 42, TV: 43, HORSESHOE: 44, GRAVE: 45, GRAVE_FULL: 46, TILE: 47, MFLOOR: 48 };
 
 export function rng(seed) {
   let a = seed >>> 0;
@@ -55,7 +56,7 @@ export function makeWorld(seed) {
     else if (m < 0.34) t = T.DIRT;
     terrain[i] = t;
     const p = r();
-    if (t === T.MOUNTAIN) obj[i] = p < 0.1 ? O.ORE : O.ROCK;
+    if (t === T.MOUNTAIN) obj[i] = p < 0.02 ? O.DEPOSIT : p < 0.11 ? O.ORE : O.ROCK;
     else if (t === T.FOREST) obj[i] = p < 0.28 ? O.TREE : p < 0.31 ? O.BUSH : 0;
     else if (t === T.GRASS) obj[i] = p < 0.04 ? O.TREE : p < 0.055 ? O.BUSH : 0;
     else if (t === T.SNOW) obj[i] = p < 0.06 ? O.TREE : 0;
@@ -75,6 +76,23 @@ export function makeWorld(seed) {
     patch(5, -6, O.ROCK, 8);
     patch(5, -4, O.ORE, 4);
     patch(-7, 4, O.BUSH, 8);
+    patch(5, -2, O.DEPOSIT, 2);
+    patch(6, 4, O.SCRAP, 3);
+  }
+  // руины: обломки стен, внутри металлолом и детали
+  const far = (x, y, d) => [...SPAWNS, ...VILLAGES, CENTER].every((s) => Math.hypot(s.x - x, s.y - y) > d);
+  for (let n = 0, placed = 0; n < 400 && placed < 9; n++) {
+    const x = 8 + ((r() * (W - 16)) | 0), y = 8 + ((r() * (H - 16)) | 0), w = 5 + ((r() * 4) | 0), h = 4 + ((r() * 4) | 0);
+    if (!far(x, y, 16)) continue;
+    let ok = true;
+    for (let dy = 0; dy <= h && ok; dy++) for (let dx = 0; dx <= w; dx++) { const t = terrain[(y + dy) * W + x + dx]; if (t === T.WATER || t === T.MOUNTAIN) { ok = false; break; } }
+    if (!ok) continue;
+    placed++;
+    for (let dy = 0; dy <= h; dy++) for (let dx = 0; dx <= w; dx++) {
+      const i = (y + dy) * W + x + dx, edge = dx === 0 || dy === 0 || dx === w || dy === h;
+      terrain[i] = T.DIRT;
+      obj[i] = edge ? (r() < 0.62 ? O.RUIN : 0) : r() < 0.22 ? O.SCRAP : r() < 0.03 ? O.DEPOSIT : 0;
+    }
   }
   const clearing = (s, r) => {
     for (let dy = -r; dy <= r; dy++) for (let dx = -r; dx <= r; dx++) {
@@ -92,4 +110,5 @@ export function makeWorld(seed) {
   return { terrain, obj };
 }
 
-export const solid = (o) => o === O.TREE || o === O.ROCK || o === O.ORE || o === O.WALL || o === O.SWALL || o === O.TURRET || o === O.CANNON || o === O.HUT;
+export const solid = (o) => o === O.TREE || o === O.ROCK || o === O.ORE || o === O.WALL || o === O.SWALL || o === O.TURRET || o === O.CANNON || o === O.HUT || o === O.DEPOSIT || o === O.RUIN
+  || o === O.SOLAR || o === O.WIND || o === O.GEN || o === O.BATTERY;

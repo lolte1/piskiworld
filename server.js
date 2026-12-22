@@ -6,14 +6,18 @@ import { WebSocketServer } from 'ws';
 import { Game, DT, DAY, MATCH, SEASONS, WEATHER } from './game/sim.js';
 import { W, H, O } from './game/world.js';
 import { WEAPONS, FOES, warKey } from './game/combat.js';
-import { OFFERS } from './game/events.js';
-import { TECH, FACTION_KINDS, canTrade, allied, results, ARTIFACT_AT, ARTIFACT_WIN } from './game/diplo.js';
+import { OFFERS, EVENTS } from './game/events.js';
+import { TECH, FACTION_KINDS, canTrade, allied, results, ARTIFACT_AT, NEEDS_TECH } from './game/diplo.js';
+import { RECIPES, BENCH_NAME } from './game/crafts.js';
+import { needsPower } from './game/power.js';
+const ITEM_R = ['', 'wood', 'stone', 'metal', 'parts', 'scrap', 'raw', 'meal', 'corpse'];
+import { BUILD } from './game/sim.js';
 const TECH_LIST = Object.entries(TECH).map(([id, t]) => ({ id, name: t.name, cost: t.cost, need: t.need, text: t.text }));
 
 const PORT = process.env.PORT || 3000;
 // для тестов партию можно укоротить
 const MATCH_TIME = Number(process.env.MATCH_SECONDS) || MATCH;
-const FILES = { '/': ['index.html', 'text/html'], '/app.js': ['app.js', 'text/javascript'], '/menu.js': ['menu.js', 'text/javascript'], '/sprites.js': ['sprites.js', 'text/javascript'], '/style.css': ['style.css', 'text/css'] };
+const FILES = { '/': ['index.html', 'text/html'], '/app.js': ['app.js', 'text/javascript'], '/menu.js': ['menu.js', 'text/javascript'], '/render.js': ['render.js', 'text/javascript'], '/sound.js': ['sound.js', 'text/javascript'], '/sprites.js': ['sprites.js', 'text/javascript'], '/style.css': ['style.css', 'text/css'] };
 const rooms = new Map();
 
 const server = http.createServer(async (req, res) => {
@@ -54,49 +58,87 @@ function lobby(room) {
   }
 }
 
+// справочники, которые клиенту нужны один раз
+const RECIPE_LIST = Object.entries(RECIPES).map(([id, r]) => ({ id, name: r.name, bench: r.bench, benchName: BENCH_NAME[r.bench], cost: r.cost, tech: r.tech || null }));
+const BUILD_COST = Object.fromEntries(Object.entries(BUILD).map(([k, b]) => [k, { cost: b.cost, o: b.o, tech: NEEDS_TECH[k] || null }]));
+
 function welcome(room, i) {
   const p = room.players[i], g = room.game, c = g.colonies[i];
   const tiles = [];
-  for (let k = 0; k < W * H; k++) if (c.explored[k]) tiles.push(...tile(g, i, k));
-  send(p.ws, { t: 'start', W, H, me: i, code: room.code, spawn: c.spawn, names: g.colonies.map((k) => k.name), tiles, techs: TECH_LIST, win: ARTIFACT_WIN });
-  c.fresh = [];
+  for (let k = 0; k < W * H; k++) if (g.obj[k] || g.zone[k] >= 0 || g.roof[k] >= 0 || g.wire[k]) tiles.push(...tile(g, i, k));
+  const items = [];
+  for (const k of g.items.keys()) items.push(...itemOf(g, k));
+  send(p.ws, { t: 'start', W, H, me: i, code: room.code, spawn: c.spawn, names: g.colonies.map((k) => k.name), terrain: Array.from(g.terrain).join(''), tiles, items, techs: TECH_LIST, recipes: RECIPE_LIST, builds: BUILD_COST });
   if (room.over) send(p.ws, { t: 'over', results: results(g) });
 }
 
 function start(room) {
   room.game = new Game(room.players.map((p) => p.name), randomBytes(4).readUInt32LE());
+  // для тестов можно начать с другого времени суток
+  if (process.env.START_TIME) room.game.time = Number(process.env.START_TIME);
+  // для тестов: сразу набег на первую колонию
+  if (process.env.TEST_RAID) {
+    const c = room.game.colonies[0];
+    for (const p of c.colonists) p.weapon = ['rifle', 'laser', 'sword'][p.id % 3];
+    EVENTS.robots(room.game, c); EVENTS.raid(room.game, c);
+  }
   room.players.forEach((_, i) => welcome(room, i));
 }
 
 // чужие ловушки и мины не видны
+// клетка: объект, хозяин, чей склад, чья крыша, провод (скрытый провод видит только хозяин)
 function tile(g, i, k) {
   const hidden = (g.obj[k] === O.TRAP || g.obj[k] === O.MINE) && g.owner[k] !== i;
-  return hidden ? [k, g.terrain[k], 0, -1] : [k, g.terrain[k], g.obj[k], g.owner[k]];
+  const wire = g.wire[k] === 2 && g.wireOwner[k] !== i ? 0 : g.wire[k];
+  return [k, hidden ? 0 : g.obj[k], hidden ? -1 : g.owner[k], g.zone[k], g.roof[k], wire];
+}
+// вещь: тип, количество, флаги (1 запрещено, 2 срочно)
+function itemOf(g, k) {
+  const it = g.items.get(k);
+  return it ? [k, ITEM_R.indexOf(it.r), it.n, (it.forbid ? 1 : 0) | (it.urgent ? 2 : 0)] : [k, 0, 0, 0];
 }
 
 const r1 = (v) => Math.round(v * 10) / 10;
 
+// чем занят человек: по этому клиент рисует анимацию
+function act(p) {
+  if (p.downed) return 'down';
+  if (p.path.length) return 'walk';
+  if (p.job && p.job.at >= 0) return p.job.type;
+  if (p.job) return p.job.type;
+  if (p.shotAt && p.shotAt > p.lastTick - 0.4) return 'shoot';
+  return 'idle';
+}
+const unit = (g, p, c) => ({ id: p.id, name: p.name, x: r1(p.x), y: r1(p.y), c, downed: p.downed, bot: p.bot || '', a: act(p), f: p.face || 1, w: p.weapon, d: p.drafted ? 1 : 0, k: p.carry ? ITEM_R.indexOf(p.carry.r) : 0 });
+
 function snapshot(room, i) {
   const g = room.game, c = g.colonies[i];
   const tiles = [];
-  for (const k of c.fresh) tiles.push(...tile(g, i, k));
-  c.fresh = [];
-  for (const k of g.changed) if (c.visible[k]) tiles.push(...tile(g, i, k));
-  const seen = (e) => c.visible[Math.round(e.y) * W + Math.round(e.x)];
-  const vis = [];
-  // видимые области, которые могли измениться, пока их не видели
-  if (room.n % 10 === i % 10) for (let k = 0; k < W * H; k++) if (c.visible[k]) { const t = tile(g, i, k); vis.push(k, t[2], t[3]); }
+  for (const k of g.changed) tiles.push(...tile(g, i, k));
+  const items = [];
+  for (const k of g.itemsChanged) items.push(...itemOf(g, k));
+  // свет: все запитанные лампы; свои приборы без тока
+  const lit = [], nopower = [];
+  for (const k of g.colonies) for (const o of [O.LAMP]) for (const j of k.places.get(o) || []) if (g.powered[j]) lit.push(j);
+  for (const [o, set] of c.places) if (needsPower(o)) for (const j of set) if (!g.powered[j]) nopower.push(j);
+  const progress = (j) => {
+    const need = j.type === 'build' ? BUILD[j.kind].work : j.type === 'gather' || j.type === 'harvest' ? 3 : j.type === 'remove' ? 2 : 6;
+    return Math.round(Math.min(1, j.done / need) * 20) / 20;
+  };
   return {
-    t: 's', time: r1(g.time), day: 1 + (Math.floor(g.time / DAY) % 10), season: SEASONS[g.season], night: g.night, hour: g.hour, temp: g.temp, weather: WEATHER[g.weather], sky: g.weather, tiles, vis,
+    t: 's', time: r1(g.time), day: 1 + (Math.floor(g.time / DAY) % 10), season: SEASONS[g.season], night: g.night, hour: g.hour, temp: g.temp, weather: WEATHER[g.weather], sky: g.weather, tiles, items, lit, nopower,
+    power: { prod: r1(c.power.prod), use: r1(c.power.use), stored: Math.round(c.power.stored), cap: c.power.cap },
     stock: c.stock,
     mine: c.colonists.filter((p) => !p.dead).map((p) => ({
-      bot: p.bot || '', drafted: p.drafted, downed: p.downed, weapon: WEAPONS[p.weapon].name, sick: p.sick > 0, injuries: p.injuries.map((w) => [w.part, Math.ceil(w.left)]),
-      id: p.id, name: p.name, x: r1(p.x), y: r1(p.y), state: p.state, past: p.past, trait: p.trait, skills: p.skills, prio: p.prio,
+      ...unit(g, p, i),
+      drafted: p.drafted, weapon: WEAPONS[p.weapon].name, sick: p.sick > 0, injuries: p.injuries.map((w) => [w.part, Math.ceil(w.left)]),
+      state: p.state, past: p.past, trait: p.trait, skills: p.skills, prio: p.prio,
       food: p.food | 0, rest: p.rest | 0, fun: p.fun | 0, comfort: p.comfort | 0, mood: p.mood | 0, hp: p.hp | 0,
     })),
-    others: g.colonies.filter((k) => k !== c).flatMap((k) => k.colonists.filter((p) => !p.dead && seen(p)).map((p) => ({ id: p.id, name: p.name, x: r1(p.x), y: r1(p.y), c: k.id, downed: p.downed, bot: p.bot || '' }))),
-    foes: g.foes.filter(seen).map((f) => ({ id: f.id, kind: f.kind, name: FOES[f.kind].name, x: r1(f.x), y: r1(f.y), hp: Math.round((f.hp / FOES[f.kind].hp) * 100) })),
-    shots: room.shots.filter(([x1, y1, x2, y2]) => seen({ x: x1, y: y1 }) || seen({ x: x2, y: y2 })).map((s) => s.map(r1)),
+    others: g.colonies.filter((k) => k !== c).flatMap((k) => k.colonists.filter((p) => !p.dead).map((p) => unit(g, p, k.id))),
+    foes: g.foes.map((f) => ({ id: f.id, kind: f.kind, name: FOES[f.kind].name, x: r1(f.x), y: r1(f.y), hp: Math.round((f.hp / FOES[f.kind].hp) * 100), t: f.target, f: f.face || 1 })),
+    shots: room.shots.map((s) => [r1(s[0]), r1(s[1]), r1(s[2]), r1(s[3]), s[4]]),
+    fx: room.fx,
     wars: g.colonies.filter((k) => k !== c).map((k) => {
       const w = g.wars.get(warKey(i, k.id));
       return { id: k.id, in: w ? Math.max(0, Math.ceil(w.at - g.time)) : -1, ally: allied(g, i, k.id), asks: c.proposals.has(k.id), sent: k.proposals.has(i) };
@@ -107,11 +149,11 @@ function snapshot(room, i) {
       offers: canTrade(f, f.rel[i]) ? FACTION_KINDS[f.kind].offers.map((o) => o.text) : [],
     })),
     artifact: g.artifact ? { x: r1(g.artifact.x), y: r1(g.artifact.y), colony: g.artifact.colony } : { in: Math.max(0, Math.ceil(ARTIFACT_AT - g.time)) },
-    held: g.held.map(Math.floor),
-    crafts: c.crafts.map((k) => WEAPONS[k.kind].name), weapons: c.weapons.map((k) => WEAPONS[k].name),
+    crafts: c.crafts.map((k) => ({ id: k.id, kind: k.kind, p: Math.round(Math.min(1, k.done / RECIPES[k.kind].work) * 100) })),
+    weapons: c.weapons.map((k) => WEAPONS[k].name),
     offers: c.caravan > g.time ? OFFERS.map((o) => o.text) : [], caravan: Math.max(0, Math.ceil(c.caravan - g.time)),
-    animals: g.animals.filter(seen).map((a) => ({ id: a.id, x: r1(a.x), y: r1(a.y), m: a.hunter === i ? 1 : 0 })),
-    jobs: [...c.jobs].map(([k, j]) => [k, j.type, j.kind || '']),
+    animals: g.animals.map((a) => ({ id: a.id, x: r1(a.x), y: r1(a.y), m: a.hunter === i ? 1 : 0 })),
+    jobs: [...c.jobs].map(([k, j]) => [k, j.type, j.kind || '', progress(j)]),
     log: c.log.slice(-6),
     paused: room.pause ? Math.ceil(room.pause.left) : 0,
     votes: room.votes.size,
@@ -143,13 +185,17 @@ setInterval(() => {
         room.players.forEach((p) => send(p.ws, { t: 'err', text: 'Ошибка на сервере, партия остановлена' }));
       }
       room.shots.push(...g.shots);
+      room.fx.push(...g.fx.map((e) => e.map((v) => (typeof v === 'number' ? r1(v) : v))));
       g.shots = [];
+      g.fx = [];
     }
-    if (g.time >= MATCH_TIME || g.winner != null) room.over = true;
+    if (g.time >= MATCH_TIME) room.over = true;
     if (room.n % 2 === 0) {
       room.players.forEach((p, i) => p.ws && p.ws.bufferedAmount < 500000 && send(p.ws, snapshot(room, i)));
       g.changed.clear();
+      g.itemsChanged.clear();
       room.shots = [];
+      room.fx = [];
     }
     if (room.over) {
       const res = results(g);
@@ -183,7 +229,7 @@ wss.on('connection', (ws) => {
       if (rooms.size >= 4) return send(ws, { t: 'err', text: 'Сервер занят, попробуйте позже' });
       let code;
       do code = randomBytes(3).toString('hex').slice(0, 4).toUpperCase(); while (rooms.has(code));
-      const r = { code, players: [{ name: clean(m.name), token: randomBytes(12).toString('hex') }], votes: new Set(), used: {}, shots: [], n: 0 };
+      const r = { code, players: [{ name: clean(m.name), token: randomBytes(12).toString('hex') }], votes: new Set(), used: {}, shots: [], fx: [], n: 0 };
       rooms.set(code, r);
       join(r, 0);
     } else if (m.t === 'join' && !room) {

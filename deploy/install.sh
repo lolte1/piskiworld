@@ -31,6 +31,7 @@ if ! grep -q 'import sites' /etc/caddy/Caddyfile; then
   echo 'import sites/*.caddy' > /etc/caddy/Caddyfile
 fi
 
+git config --global --get-all safe.directory 2>/dev/null | grep -qx /opt/$NAME || git config --global --add safe.directory /opt/$NAME
 id $NAME >/dev/null 2>&1 || useradd --system --home /opt/$NAME --shell /usr/sbin/nologin $NAME
 if [ -d /opt/$NAME/.git ]; then
   git -C /opt/$NAME fetch -q origin && git -C /opt/$NAME reset -q --hard origin/main

@@ -2,6 +2,8 @@
 # Тянет main из GitHub и перезапускает игру, только когда никто не играет
 set -e
 NAME=piskiworld
+# папка принадлежит пользователю игры, а обновление идёт от root — разрешаем git работать с ней
+git config --global --get-all safe.directory 2>/dev/null | grep -qx /opt/$NAME || git config --global --add safe.directory /opt/$NAME
 cd /opt/$NAME
 git fetch -q origin
 [ "$(git rev-parse HEAD)" = "$(git rev-parse origin/main)" ] && exit 0

@@ -19,6 +19,7 @@ console.log('наука: OK, очков', c.tech.points);
 
 // дрон: только после науки, собирается в мастерской, сражается и не ест
 assert.match(g.command(0, { t: 'craft', kind: 'drone' }), /исследование/);
+g.time = 0;
 for (const t of ['smith', 'gunsmith', 'laser', 'robots']) c.tech.done.add(t);
 g.receive(c, { metal: 100, parts: 20 });
 g.set((c.spawn.y - 2) * W + c.spawn.x + 2, O.FORGE3, 0);

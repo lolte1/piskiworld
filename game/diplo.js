@@ -56,6 +56,7 @@ export const FACTION_KINDS = {
       { text: 'Продать 20 металлолома за 10 монет', give: { scrap: 20 }, get: { coins: 10 } },
       { text: 'Купить винтовку за 50 монет', give: { coins: 50 }, weapon: 'rifle' },
       { text: 'Купить лазер за 110 монет', give: { coins: 110 }, weapon: 'laser' },
+      { text: 'Купить протез за 45 монет', give: { coins: 45 }, prosthesis: 1 },
     ],
   },
   farmers: {
@@ -113,6 +114,7 @@ export function factionCommand(g, c, m) {
     g.take(c, o.give);
     g.receive(c, o.get || {});
     if (o.weapon) c.weapons.push(o.weapon);
+    if (o.prosthesis) c.prosthetics++;
     shift(f, c.id, 1);
   } else if (m.t === 'fhelp') {
     if (f.help[c.id] > g.time) return `Помощь будет через ${Math.ceil(f.help[c.id] - g.time)} с`;

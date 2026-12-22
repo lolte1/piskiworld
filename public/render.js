@@ -100,7 +100,7 @@ function buildGround(terrain, W, H) {
 }
 
 // ---------- частицы и следы ----------
-const parts = [], decals = [], tracers = [], ghosts = [], lights = [];
+const parts = [], decals = [], tracers = [], ghosts = [], lights = [], bolts = [];
 function puff(x, y, n, col, opt = {}) {
   for (let k = 0; k < n; k++) {
     const a = Math.random() * Math.PI * 2, v = (opt.v ?? 2) * (0.4 + Math.random());
@@ -125,6 +125,11 @@ export function effect(e) {
     else if (k === 'rock' || k === 'scrap') puff(x, y, 14, k === 'scrap' ? ['#8a8f96', '#b06a3c', '#5a5e64'] : ['#8a8478', '#6a655d', '#a39d92'], { v: 3, s: 2 });
     else if (k === 'build') puff(x, y + 0.3, 12, ['#cbbfa8', '#a99a80'], { v: 2.2, up: 0.5, g: 1, life: 0.8, s: 2 });
     else if (k === 'craft') puff(x, y - 0.3, 12, ['#ffd860', '#ffffff', '#e8742c'], { v: 3.5, life: 0.4 });
+    else if (k === 'steam') puff(x, y - 0.3, 10, ['#e8edf2', '#c8d3dc'], { v: 1.2, up: 1.5, g: -1, life: 1.2, s: 3 });
+  } else if (type === 'bolt') {
+    bolts.push({ x, y, t: 0 });
+    lights.push({ x, y, r: 14, life: 0.3, max: 0.3, col: '220,230,255' });
+    puff(x, y, 16, ['#ffffff', '#cfe8ff', '#f6c343'], { v: 4, life: 0.5 });
   } else if (type === 'die') {
     ghosts.push({ kind: k === 'bot' ? 'wreck' : 'fall', x, y, t: 0 });
     if (k === 'bot') puff(x, y - 0.4, 14, ['#ffd860', '#3a3330', '#8a8f96'], { v: 3.5, s: 2 });
@@ -254,6 +259,8 @@ export class Renderer {
       for (let x = x0; x <= x1; x++) {
         const i = y * W + x, o = w.obj[i];
         if (o && !FLAT.has(o) && o !== O.TILE && o !== O.MFLOOR && o !== O.GRAVE) this.object(o, i, x, y, view, SX, SY, s, t, w, st);
+        const heat = w.fires?.get(i);
+        if (heat) this.flames(x, y, heat, view, SX, SY, s, t, o);
         const j = jobsAt.get(i);
         if (j) this.job(j, x, y, view, SX, SY, s, ui);
       }
@@ -279,6 +286,18 @@ export class Renderer {
       g.restore();
     }
     g.globalAlpha = 1;
+    // молнии: ломаная линия с неба в точку удара
+    for (let k = bolts.length - 1; k >= 0; k--) {
+      const b = bolts[k];
+      b.t += dt;
+      if (b.t > 0.35) { bolts.splice(k, 1); continue; }
+      const X = ox + b.x * s, Y = oy + b.y * s;
+      g.strokeStyle = `rgba(235,245,255,${1 - b.t / 0.35})`; g.lineWidth = 3;
+      g.beginPath(); g.moveTo(X + 40, 0);
+      for (let q = 1; q <= 8; q++) g.lineTo(X + 40 * (1 - q / 8) + (Math.random() - 0.5) * 30, Y * q / 8);
+      g.stroke(); g.lineWidth = 1;
+      if (b.t < 0.08) { g.fillStyle = 'rgba(235,240,255,.5)'; g.fillRect(0, 0, cv.width, cv.height); }
+    }
     this.effects(view, ox, oy, s, now, dt);
     this.weather(st, view, now, dt);
     this.light(view, ox, oy, s, st, w, t, dt, x0, x1, y0, y1);
@@ -310,6 +329,21 @@ export class Renderer {
       for (let y = y0; y <= y1; y++) for (let x = x0; x <= x1; x++) if (w.roof[y * W + x] >= 0) g.fillRect(SX(x), SY(y), s, s);
     }
     return { ox, oy, s };
+  }
+
+  // огонь: языки пламени, искры и дым
+  flames(x, y, heat, view, SX, SY, s, t, o) {
+    const g = this.g;
+    const tall = o === O.TREE ? 20 : 12;
+    // языки пламени: снизу широкие и красные, кверху узкие и жёлтые
+    for (let k = 0; k < 4; k++) {
+      const h = tall * (0.45 + heat * 0.55) * (0.55 + 0.45 * Math.abs(Math.sin(t * 7 + k * 2.3 + x * 1.7)));
+      const cx = SX(x) + (3 + k * 3.3) * view.z, base = SY(y) + s - 2 * view.z;
+      const layers = [['#c2401c', 3.2, 1], ['#e8742c', 2.4, 0.75], ['#f6c343', 1.6, 0.5], ['#fff1b0', 0.8, 0.25]];
+      for (const [col, wdt, hh] of layers) { g.fillStyle = col; g.fillRect(cx - (wdt / 2) * view.z, base - h * hh * view.z, wdt * view.z, h * hh * view.z); }
+    }
+    if (Math.random() < 0.08 * heat) puff(x, y - 0.6, 1, '#4a4742', { v: 0.4, up: 1.3, g: -1, life: 2, s: 3 });
+    if (Math.random() < 0.1 * heat) puff(x, y - 0.4, 1, '#f6c343', { v: 0.8, up: 2, g: -0.5, life: 0.8 });
   }
 
   item(it, x, y, view, SX, SY, s) {
@@ -600,6 +634,7 @@ export class Renderer {
       else if (o === O.HUT && x % 3 === 0) srcs.push([x, y, 1.5, '255,190,110']);
     }
     for (const l of lights) srcs.push([l.x, l.y, l.r * (l.life / l.max), l.col]);
+    for (const [i, heat] of w.fires || []) { const x = i % this.W, y = Math.floor(i / this.W); if (x >= x0 && x <= x1 && y >= y0 && y <= y1) srcs.push([x, y, 2 + heat * 2.2 + Math.sin(t * 9 + x) * 0.3, '255,140,50', 0.35]); }
     if (dark <= 0.01) {
       // днём видны только вспышки
       g.globalCompositeOperation = 'lighter';
@@ -623,10 +658,10 @@ export class Renderer {
     }
     g.drawImage(d, 0, 0);
     g.globalCompositeOperation = 'lighter';
-    for (const [x, y, r, col] of srcs) {
+    for (const [x, y, r, col, k = 1] of srcs) {
       const X = ox + x * s, Y = oy + y * s, R = r * s * 0.7;
       const gr = g.createRadialGradient(X, Y, 0, X, Y, R);
-      gr.addColorStop(0, `rgba(${col},${0.22 * dark / 0.62})`); gr.addColorStop(1, `rgba(${col},0)`);
+      gr.addColorStop(0, `rgba(${col},${0.22 * k * dark / 0.62})`); gr.addColorStop(1, `rgba(${col},0)`);
       g.fillStyle = gr; g.fillRect(X - R, Y - R, R * 2, R * 2);
     }
     g.globalCompositeOperation = 'source-over';

@@ -80,7 +80,15 @@ export function hurt(g, c, p, n) {
   if (p.dead) return;
   p.hp -= n;
   if (p.bot) { if (p.hp <= 0) g.kill(c, p, 'уничтожен'); return; }
-  if (g.r() < 0.35 && p.injuries.length < 6) p.injuries.push({ part: PARTS[(g.r() * PARTS.length) | 0], left: 60 + n * 4 });
+  if (g.r() < 0.35 && p.injuries.length < 6) {
+    const part = PARTS[(g.r() * PARTS.length) | 0];
+    const limb = part.endsWith('рука') || part.endsWith('нога');
+    // тяжёлый удар может оторвать руку или ногу; второй раз ту же часть не теряют
+    if (limb && n >= 14 && g.r() < 0.25 && !p.injuries.some((w) => w.part === part && (w.lost || w.prosthetic))) {
+      p.injuries.push({ part, lost: true, left: Infinity, tended: true });
+      g.say(c, `${p.name} теряет: ${part}`);
+    } else p.injuries.push({ part, left: 60 + n * 4, tended: false });
+  }
   if (p.hp <= 0) return g.kill(c, p, 'погибает в бою');
   if (p.hp <= 20 && !p.downed) {
     p.downed = true;
@@ -233,7 +241,7 @@ function tickDefenses(g) {
       const step = units.find((e) => enemy(owner, e) && cellOf(e.u) === i);
       if (!step) continue;
       const hitAll = o === O.MINE ? units.filter((e) => enemy(owner, e) && dist(at, e.u) <= 2) : [step];
-      if (o === O.MINE) g.fx.push(['boom', at.x, at.y]); else g.fx.push(['hit', at.x, at.y, 'trap']);
+      if (o === O.MINE) { g.fx.push(['boom', at.x, at.y]); g.igniteAround(at.x, at.y, 1, 0.3); } else g.fx.push(['hit', at.x, at.y, 'trap']);
       for (const e of hitAll) hit(g, at, { x: e.u.x, y: e.u.y, u: e.u, c: e.c }, o === O.MINE ? 55 : 30, 'trap');
       g.set(i, 0);
       g.devices.delete(i);
@@ -260,7 +268,7 @@ function tickDefenses(g) {
       if (c.stock.metal < 1) { d.cool = 2; continue; }
       g.take(c, { metal: 1 });
     }
-    if (cannon) g.fx.push(['boom', target.x, target.y]);
+    if (cannon) { g.fx.push(['boom', target.x, target.y]); g.igniteAround(target.x, target.y, 1, 0.25); }
     hit(g, at, target, cannon ? 45 : 8, cannon ? 'cannon' : 'turret');
     d.cool = cannon ? 6 : 1.4;
   }

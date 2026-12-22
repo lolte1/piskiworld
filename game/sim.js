@@ -8,6 +8,7 @@ import { OFFERS, tickStory } from './events.js';
 import { RECIPES } from './crafts.js';
 import { initItems, setItem, place, canPay, take, receive, setZone, setRoof, haulTargets, pickUp, putDown, dropCarry, itemOrder, tickItems } from './items.js';
 import { initPower, tickPower, needsPower } from './power.js';
+import { tickFire, burnUnits, homeFires, igniteAround } from './fire.js';
 import { has, lockedBy, pickTech, research, makeFactions, factionCommand, playerCommand, allied, tickDiplo } from './diplo.js';
 export { DT };
 export const DAY = 240, SEASON = 600;  // длина дня и сезона
@@ -16,7 +17,7 @@ export const WEATHER = { clear: 'Ясно', clouds: 'Облачно', rain: 'Д�
 const SKY = [['clear', 'clouds', 'rain', 'fog'], ['clear', 'clear', 'clouds', 'storm'], ['clouds', 'rain', 'fog', 'clear'], ['snow', 'clouds', 'clear', 'snow']];
 const TEMP = [12, 25, 9, -9];
 const CROP_TIME = 240;
-export const WORKS = ['build', 'chop', 'mine', 'farm', 'cook', 'hunt', 'craft', 'research', 'haul'];
+export const WORKS = ['doctor', 'build', 'chop', 'mine', 'farm', 'cook', 'hunt', 'craft', 'research', 'haul'];
 const SKILLS = [...WORKS, 'fight'];
 export const MATCH = 3600;
 
@@ -80,6 +81,15 @@ const TRAITS = {
 };
 
 const clamp = (v) => Math.max(0, Math.min(100, v));
+// насколько мешают руки или ноги: потеряна — сильно, протез — чуть-чуть, рана — немного
+function limbFactor(p, kind) {
+  let k = 1;
+  for (const w of p.injuries) {
+    if (!w.part.endsWith(kind)) continue;
+    k = Math.min(k, w.lost ? 0.55 : w.prosthetic ? 0.92 : 0.8);
+  }
+  return k;
+}
 
 export class Game {
   constructor(players, seed = Date.now()) {
@@ -100,6 +110,7 @@ export class Game {
     this.allies = new Set();
     this.artifact = null;
     this.fuel = new Map();
+    this.fires = new Map();        // клетка -> { heat, burn }
     initItems(this);
     initPower(this);
     this.crops = new Map();        // клетка грядки -> сколько выросло, 0..1
@@ -123,7 +134,7 @@ export class Game {
     const c = {
       id: i, name, spawn: s, colonists: [],
       stock: { wood: 0, stone: 0, metal: 0, parts: 0, scrap: 0, raw: 0, meal: 0, coins: 20 }, zoneCells: new Set(), power: { prod: 0, use: 0, stored: 0, cap: 0 },
-      tech: { done: new Set(), current: null, points: {} }, proposals: new Set(), drones: 0,
+      tech: { done: new Set(), current: null, points: {} }, proposals: new Set(), drones: 0, prosthetics: 0,
       crafts: [], weapons: [], nextEvent: 240 + i * 7, frost: 0, flare: 0, caravan: 0,
       jobs: new Map(),                 // клетка -> {type, kind?, done, by}
       log: [], nextArrival: 300, places: new Map(),  // тип постройки -> клетки
@@ -136,6 +147,13 @@ export class Game {
 
   pick(a) { return a[(this.r() * a.length) | 0]; }
   take(c, cost) { take(this, c, cost); }
+  igniteAround(x, y, r, chance) { igniteAround(this, x, y, r, chance); }
+  // урон без ранения (огонь, голод)
+  hurtRaw(c, p, n) {
+    p.hp -= n;
+    if (p.hp <= 0) return this.kill(c, p, 'погибает в огне');
+    if (p.hp <= 20 && !p.downed && !p.bot) { p.downed = true; p.drafted = false; this.drop(c, p); }
+  }
   receive(c, goods) { receive(this, c, goods); }
   place(r, n, x, y, by, extra) { return place(this, r, n, x, y, by, extra); }
   isRoofed(x, y) { return this.roof[Math.round(y) * W + Math.round(x)] >= 0; }
@@ -341,6 +359,8 @@ export class Game {
     }
     this.tickAnimals();
     tickCombat(this);
+    burnUnits(this);
+    if (step % 10 === 7) tickFire(this);
     tickDiplo(this);
     if (step % 10 === 5) { tickPower(this); tickItems(this); }
     if (step % 10 === 0) this.grow();
@@ -401,9 +421,21 @@ export class Game {
     p.lastTick = this.time;
     const tr = TRAITS[p.trait] ?? { speed: 1.1, work: 1, mood: 0 };
     const med = has(c, 'medicine') ? 2 : 1;
-    if (p.sick > 0) p.sick -= DT * med * (p.state === 'спит' ? 2 : 1);
-    for (const w of p.injuries) w.left -= DT * med * (p.state === 'спит' || p.downed ? 2 : 1);
-    if (p.injuries.some((w) => w.left <= 0)) p.injuries = p.injuries.filter((w) => w.left > 0);
+    const resting = p.state === 'спит' || p.downed ? 2 : 1;
+    if (p.sick > 0) p.sick -= DT * med * resting * (p.sickTended ? 2 : 1);
+    if (p.sick <= 0) p.sickTended = false;
+    let bleeding = 0;
+    for (const w of p.injuries) {
+      if (w.lost || w.prosthetic) continue;
+      w.left -= DT * med * resting * (w.tended ? 2 : 1);
+      if (!w.tended) bleeding++;
+    }
+    if (p.injuries.some((w) => w.left <= 0 && !w.lost && !w.prosthetic)) p.injuries = p.injuries.filter((w) => w.left > 0 || w.lost || w.prosthetic);
+    // кровотечение из неперевязанных ран
+    if (bleeding && !p.bot && !p.prisoner) {
+      p.hp -= DT * 0.03 * bleeding * (p.downed ? 2 : 1);
+      if (p.hp <= 0) return this.kill(c, p, 'истёк кровью');
+    }
     if (p.prisoner > 0) {
       p.prisoner -= DT;
       p.state = 'в плену';
@@ -431,7 +463,7 @@ export class Game {
     }
     if (p.downed) {
       p.state = 'ранен, не может встать';
-      p.hp = clamp(p.hp + DT * 0.4);
+      if (!p.injuries.some((w) => !w.tended && !w.lost && !w.prosthetic)) p.hp = clamp(p.hp + DT * 0.4);
       p.food = clamp(p.food - DT * 0.1);
       if (p.hp > 35) p.downed = false;
       return;
@@ -488,7 +520,7 @@ export class Game {
     const nx = next % W, ny = (next / W) | 0;
     const dx = nx - p.x, dy = ny - p.y, d = Math.hypot(dx, dy);
     let v = 3 * tr.speed * DT;
-    if (p.injuries.some((w) => w.part.endsWith('нога'))) v *= 0.7;
+    v *= limbFactor(p, 'нога');
     if (FLOOR_TYPES.has(this.obj[next])) v *= 1.2;
     if (this.terrain[next] === T.SNOW) v *= 0.75;
     if (p.food < 10 || p.rest < 10) v *= 0.7;
@@ -518,6 +550,7 @@ export class Game {
     p.state = job.label;
     if (job.ref) job.ref.by = p.id;
     if (job.type === 'haul') { const it = this.items.get(job.at); if (it) it.res = p.id; }
+    if (job.type === 'tend') { const q = c.colonists.find((k) => k.id === job.patient); if (q) q.tendBy = p.id; }
     return true;
   }
 
@@ -549,6 +582,14 @@ export class Game {
         if (d < bd) { bd = d; best = at; }
       }
       if (best >= 0 && this.go(c, p, { type: 'play', at: best, label: 'отдыхает' }, true)) return;
+    }
+    // пожар у дома тушат все, кто не в бою
+    let tries = 0;
+    for (const fire of homeFires(this, c, p)) {
+      if ((p.skip.get(fire) ?? 0) > this.time) continue;
+      if (this.go(c, p, { type: 'fire', at: fire, label: 'тушит пожар', work: 'haul' }, true)) return;
+      p.skip.set(fire, this.time + 5);
+      if (++tries >= 4) break;
     }
     if (this.findWork(c, p)) return;
     p.state = 'свободен';
@@ -586,6 +627,16 @@ export class Game {
       const before = list.length;
       add('haul', h.at, { type: 'haul', at: h.at, dest: h.dest, work: 'haul', label: 'переносит' }, false);
       if (h.urgent && list.length > before) list[before].score -= 2000;
+    }
+    // пациенты: раны, болезнь, ампутация при наличии протеза
+    for (const q of c.colonists) {
+      if (q.dead || q.bot || (q.tendBy && q.tendBy !== p.id && c.colonists.some((d) => d.id === q.tendBy && d.job?.type === 'tend'))) continue;
+      const wound = q.injuries.some((w) => !w.tended && !w.lost && !w.prosthetic) || (q.sick > 0 && !q.sickTended);
+      const surgery = c.prosthetics > 0 && q.injuries.some((w) => w.lost);
+      if (!wound && !surgery) continue;
+      const at = Math.round(q.y) * W + Math.round(q.x);
+      add('doctor', at, { type: 'tend', at, patient: q.id, surgery: !wound && surgery, work: 'doctor', label: wound ? 'лечит' : 'ставит протез' }, true);
+      if (q.downed) list[list.length - 1] && list[list.length - 1].job.patient === q.id && (list[list.length - 1].score -= 500);
     }
     // первое задание из очереди, для которого есть станок, ресурсы и свободные руки
     for (const k of c.crafts) {
@@ -684,7 +735,7 @@ export class Game {
       return;
     }
     const speed = tr.work * (0.7 + p.skills[j.work] * 0.1) * (p.mood < 35 ? 0.7 : 1)
-      * (p.sick > 0 ? 0.5 : 1) * (p.injuries.some((w) => w.part.endsWith('рука')) ? 0.7 : 1)
+      * (p.sick > 0 ? 0.5 : 1) * limbFactor(p, 'рука')
       * (has(c, 'tools') && (j.work === 'build' || j.work === 'chop' || j.work === 'mine') ? 1.25 : 1);
     if (j.type === 'research') {
       if (this.obj[j.at] !== O.BENCH || !c.tech.current) return finish();
@@ -702,9 +753,33 @@ export class Game {
       for (const [r, n] of Object.entries(rec.out || {})) place(this, r, n, j.at % W, ((j.at / W) | 0) + 1, c.id);
       c.crafts.splice(c.crafts.indexOf(craft), 1);
       if (rec.unit) { const d = this.addBot(c, 'drone'); this.say(c, `Собран ${d.name}`); }
-      else if (!rec.out) { c.weapons.push(craft.kind); this.say(c, `Готово: ${rec.name}`); }
+      else if (rec.prosthesis) { c.prosthetics++; this.say(c, 'Готов протез'); }
+      else if (!rec.out && !rec.prosthesis) { c.weapons.push(craft.kind); this.say(c, `Готово: ${rec.name}`); }
       this.fx.push(['done', j.at % W, (j.at / W) | 0, 'craft']);
       this.gain(p, 'craft');
+      return finish();
+    }
+    if (j.type === 'fire') {
+      const f = this.fires.get(j.at);
+      if (!f) return finish();
+      if (p.timer * speed < 1 + f.heat * 2) return;
+      this.fires.delete(j.at);
+      this.fx.push(['done', j.at % W, (j.at / W) | 0, 'steam']);
+      return finish();
+    }
+    if (j.type === 'tend') {
+      const q = c.colonists.find((k) => k.id === j.patient && !k.dead);
+      if (!q || Math.hypot(q.x - p.x, q.y - p.y) > 1.8) return finish();
+      const self = q === p ? 0.6 : 1;
+      if (p.timer * speed * self < (j.surgery ? 8 : 4)) return;
+      if (j.surgery) {
+        const w = q.injuries.find((k) => k.lost);
+        if (w && c.prosthetics > 0) { c.prosthetics--; w.lost = false; w.prosthetic = true; this.say(c, `${q.name}: протез на месте (${w.part})`); }
+      } else {
+        for (const w of q.injuries) w.tended = true;
+        if (q.sick > 0) q.sickTended = true;
+      }
+      this.gain(p, 'doctor');
       return finish();
     }
     if (j.type === 'haul') {

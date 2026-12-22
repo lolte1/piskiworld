@@ -1,9 +1,9 @@
 import { S, COLORS, ICON, ORDER_ICON, OBJ, person, drone } from './sprites.js';
 import { Renderer, effect, shot, EXTRA, ITEM_R } from './render.js';
-import { play, playFx, playShot, setCamera, setWorld, setVolume, getVolume } from './sound.js';
+import { play, playFx, playShot, setCamera, setWorld, setVolume, getVolume, gameMusic, toggleMusic, musicEnabled } from './sound.js';
 import { stopMenuMusic } from './menu.js';
 
-const VERSION = { n: 6, note: 'склады, электричество, новая графика и звук' };
+const VERSION = { n: 7, note: 'звуки и музыка, лечение и протезы, пожары, лучшие игроки' };
 const $ = (id) => document.getElementById(id);
 const el = (tag, text, cls) => {
   const e = document.createElement(tag);
@@ -42,7 +42,7 @@ const ORDERS = new Set(['cancel', 'mark', 'remove', 'hunt', 'haul', 'forbid', 'a
 const OUTLINE = new Set(['wall', 'swall']);
 const LINE = new Set(['wire', 'hwire', 'wwire']);
 const ELECTRIC = new Set([23, 35, 37, 38, 39, 40, 41, 42, 43]);
-const WORKS = { build: 'Стройка', chop: 'Рубка', mine: 'Копка', farm: 'Урожай', cook: 'Готовка', hunt: 'Охота', craft: 'Ремесло', research: 'Наука', haul: 'Переноска' };
+const WORKS = { doctor: 'Лечение', build: 'Стройка', chop: 'Рубка', mine: 'Копка', farm: 'Урожай', cook: 'Готовка', hunt: 'Охота', craft: 'Ремесло', research: 'Наука', haul: 'Переноска' };
 const SKILLS = { ...WORKS, fight: 'Бой' };
 delete SKILLS.haul;
 const RES = [['wood', 'Дерево'], ['stone', 'Камень'], ['metal', 'Металл'], ['parts', 'Компоненты'], ['scrap', 'Металлолом'], ['raw', 'Сырая еда'], ['meal', 'Блюда'], ['coins', 'Монеты']];
@@ -183,6 +183,7 @@ function handle(m) {
     $('menu').hidden = true;
     $('game').hidden = false;
     stopMenuMusic();
+    gameMusic();
     resize();
     openCat(cat);
   } else if (m.t === 's') {
@@ -190,6 +191,8 @@ function handle(m) {
     st = m;
     applyTiles(m.tiles);
     applyItems(m.items);
+    world.fires = new Map();
+    for (let i = 0; i < m.fires.length; i += 2) world.fires.set(m.fires[i], m.fires[i + 1] / 10);
     const now = performance.now();
     for (const s of m.shots) { shot(s, now); playShot(s); }
     for (const e of m.fx) {
@@ -197,7 +200,14 @@ function handle(m) {
       playFx(e);
       if (e[0] === 'boom') renderer.boom(e[1], e[2], cam);
     }
-    setWorld(m.sky, m.night);
+    // треск огня, если рядом с камерой костры и факелы
+    let fires = 0;
+    for (let y = Math.max(0, Math.round(cam.y) - 8); y <= Math.min(H - 1, Math.round(cam.y) + 8); y++) for (let x = Math.max(0, Math.round(cam.x) - 12); x <= Math.min(W - 1, Math.round(cam.x) + 12); x++) {
+      const o = world.obj[y * W + x];
+      if (o === 28 || o === 18) fires++;
+      if (world.fires.has(y * W + x)) fires += 2;
+    }
+    setWorld(m.sky, m.night, fires);
     for (const l of m.log) {
       if (l.n <= lastLog) continue;
       lastLog = l.n;
@@ -347,6 +357,10 @@ function alerts() {
   for (const p of people) if (p.downed) add(`${p.name} ранен и лежит`, true, p);
   for (const p of people) if (p.state === 'нервный срыв') add(`${p.name}: нервный срыв`, true, p);
   for (const p of people) if (p.food < 10) add(`${p.name} голодает`, true, p);
+  for (const p of people) if (p.injuries.some((w) => w[1] > 0 && !w[2])) add(`${p.name}: кровотечение`, true, p);
+  let fire = null;
+  for (const i of world.fires.keys()) { const x = i % W, y = Math.floor(i / W); if (Math.hypot(x - st.mine[0]?.x, y - st.mine[0]?.y) < 30 || world.owner[i] === me) { fire = { x, y }; break; } }
+  if (fire) add('Пожар', true, fire);
   if (st.stock.meal + st.stock.raw < people.length * 2) add('Мало еды', false);
   let beds = 0, store = 0, corpse = null;
   for (let i = 0; i < W * H; i++) { if (world.obj[i] === 13 && world.owner[i] === me) beds++; if (world.zone[i] === me) store++; }
@@ -362,7 +376,7 @@ function alerts() {
   const key = JSON.stringify(out.map((a) => [a.text, a.bad]));
   if (key === alertKey) return;
   // новая тревога о врагах — сирена
-  const red = out.filter((a) => a.bad && /^(Враги|Война)/.test(a.text)).map((a) => a.text.replace(/\d+/g, '')).join('|');
+  const red = out.filter((a) => a.bad && /^(Враги|Война|Пожар)/.test(a.text)).map((a) => a.text.replace(/\d+/g, '')).join('|');
   if (red && red !== lastAlarm) play('alarm');
   lastAlarm = red;
   alertKey = key;
@@ -418,8 +432,8 @@ function card() {
   } else if (cardTab === 'Нужды') {
     body.replaceChildren(bar('Сытость', p.food), bar('Бодрость', p.rest), bar('Досуг', p.fun), bar('Комфорт', p.comfort), bar('Настроение', p.mood));
   } else {
-    const wounds = p.injuries.map(([part, left]) => line(`Ранение: ${part}`, `${left} с`));
-    if (p.sick) wounds.push(el('div', 'Болезнь'));
+    const wounds = p.injuries.map(([part, left, tended]) => line(part[0].toUpperCase() + part.slice(1), left === -1 ? 'потеряна' : left === -2 ? 'протез' : `рана${tended ? ', перевязана' : ', кровоточит'} (${left} с)`));
+    if (p.sick) wounds.push(line('Болезнь', p.sickTended ? 'лечится' : 'без лечения'));
     if (p.downed) wounds.push(el('div', 'Без сознания'));
     body.replaceChildren(bar('Здоровье', p.hp), ...(wounds.length ? wounds : [el('div', 'Травм нет')]));
   }
@@ -458,7 +472,7 @@ const confirmThen = (fn) => (e) => {
 const BENCH_TECH = { 33: 'smith', 34: 'gunsmith', 35: 'laser' };
 function lists() {
   if (!['Производство', 'Наука', 'Фракции'].includes(tab)) return;
-  const key = JSON.stringify(tab === 'Производство' ? [st.crafts, st.weapons, st.tech.done] : tab === 'Наука' ? st.tech : [st.wars, st.offers, st.caravan, st.factions]);
+  const key = JSON.stringify(tab === 'Производство' ? [st.crafts, st.weapons, st.tech.done, st.prosthetics] : tab === 'Наука' ? st.tech : [st.wars, st.offers, st.caravan, st.factions]);
   if (key === listKey) return;
   listKey = key;
   const done = new Set(st.tech.done);
@@ -489,6 +503,7 @@ function lists() {
       out.push(entry(label, ['Убрать', () => send({ t: 'uncraft', id: k.id })]));
     }
     out.push(el('div', 'Оружие на складе', 'sect'), el('small', st.weapons.join(', ') || 'пусто'));
+    out.push(el('div', 'Протезы', 'sect'), el('small', st.prosthetics ? `готово: ${st.prosthetics}, врач поставит сам` : 'нет'));
     $('list').replaceChildren(...out);
   } else if (tab === 'Наука') {
     $('list').replaceChildren(...techs.map((t) => {
@@ -791,6 +806,9 @@ const VOL = [1, 0.5, 0];
 const paintVol = () => { $('vol').className = 'vol' + Math.max(0, VOL.indexOf(getVolume())); $('vol').title = `Громкость ${Math.round(getVolume() * 100)}%`; };
 $('vol').onclick = () => { setVolume(VOL[(VOL.indexOf(getVolume()) + 1) % 3] ?? 1); paintVol(); play('click'); };
 paintVol();
+const paintMus = () => $('mus').classList.toggle('off', !musicEnabled());
+$('mus').onclick = () => { toggleMusic(); paintMus(); play('click'); };
+paintMus();
 
 // ---------- меню ----------
 try { $('name').value = localStorage.getItem('piski-name') || ''; } catch { /* нет хранилища */ }
@@ -832,4 +850,15 @@ async function rooms() {
   setTimeout(rooms, 3000);
 }
 rooms();
+async function top() {
+  try {
+    const list = await (await fetch('/api/top')).json();
+    $('top').replaceChildren(...(list.length ? list.map((p, n) => {
+      const row = el('div', null, 'toprow');
+      row.append(el('span', `${n + 1}. ${p.name}`), el('small', `побед ${p.wins}, игр ${p.games}, рекорд ${p.best}`));
+      return row;
+    }) : [el('div', 'Пока никто не доиграл партию', 'none')]));
+  } catch { /* сервер недоступен */ }
+}
+top();
 if (saved()) connect();

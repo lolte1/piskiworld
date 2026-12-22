@@ -4,6 +4,8 @@
 
 - Локально: `start.bat` (или `npm i && PORT=3001 npm start`), затем http://localhost:3001
 - VPS: `curl -fsSL https://raw.githubusercontent.com/lolte1/piskiworld/main/deploy/install.sh | bash`
-- Тесты движка: `for t in sim combat fixes stage3 items; do node test/$t.mjs; done`
+- Тесты движка: `for t in sim combat fixes stage3 items stage4; do node test/$t.mjs; done`
 
 Для проверок сервер понимает переменные: `MATCH_SECONDS` (длина партии), `START_TIME` (секунды от начала), `TEST_RAID=1` (сразу набег).
+
+Звуки и музыка: `python3 tools/make_sounds.py` (нужны numpy, scipy, ffmpeg) пересоздаёт public/sfx.

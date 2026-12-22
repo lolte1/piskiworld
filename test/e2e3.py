@@ -1,6 +1,6 @@
 import os, subprocess, time
 from playwright.sync_api import sync_playwright
-srv = subprocess.Popen(['node', 'server.js'], env={**os.environ, 'PORT': '3113', 'MATCH_SECONDS': '45'})
+srv = subprocess.Popen(['node', 'server.js'], env={**os.environ, 'PORT': '3113', 'MATCH_SECONDS': '20'})
 time.sleep(1)
 try:
     with sync_playwright() as p:

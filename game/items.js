@@ -141,7 +141,8 @@ export function haulTargets(g, c, p, hostile) {
     if (it.forbid || it.res || g.zone[i] === c.id) continue;
     if (it.r === 'corpse' && it.colony !== c.id) continue;
     const enemyStore = g.zone[i] >= 0 && g.zone[i] !== c.id;
-    if (enemyStore && !hostile(g, c.id, g.zone[i])) continue;
+    // с вражеского склада уносят только то, что рядом: грабят те, кто дошёл до чужой базы
+    if (enemyStore && (!hostile(g, c.id, g.zone[i]) || Math.hypot((i % W) - p.x, ((i / W) | 0) - p.y) > 12)) continue;
     if (!enemyStore && it.by !== c.id && Math.hypot((i % W) - c.spawn.x, ((i / W) | 0) - c.spawn.y) > 30) continue;
     const dest = destination(g, c, it.r, i, reserved);
     if (dest < 0) continue;

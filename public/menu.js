@@ -114,7 +114,7 @@ function frame(now) {
 requestAnimationFrame(frame);
 
 // музыка меню: играет после первого нажатия (браузеры не дают включать звук сами)
-const music = new Audio('/music.mp3');
+const music = new Audio('/sfx/music_menu.mp3');
 music.loop = true;
 music.volume = 0.4;
 const btn = document.getElementById('music');

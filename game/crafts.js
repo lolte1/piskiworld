@@ -19,5 +19,6 @@ export const RECIPES = {
   sniper: { name: 'Снайперская винтовка', bench: O.FORGE2, cost: { metal: 30, wood: 5, parts: 4 }, work: 24 },
   laser: { name: 'Лазер', bench: O.FORGE3, cost: { metal: 30, parts: 6 }, work: 26 },
   drone: { name: 'Боевой дрон', bench: O.FORGE3, tech: 'robots', cost: { metal: 60, parts: 15 }, work: 34, unit: true },
+  prosthesis: { name: 'Протез', bench: O.FORGE2, cost: { metal: 15, parts: 4 }, work: 20, prosthesis: true },
   recycle: { name: 'Переработать 10 металлолома', bench: O.RECYCLER, cost: { scrap: 10 }, work: 8, out: { metal: 3, parts: 2 } },
 };

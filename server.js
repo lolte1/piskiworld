@@ -1,5 +1,5 @@
 import http from 'node:http';
-import { readFile } from 'node:fs/promises';
+import { readFile, writeFile, rename, mkdir } from 'node:fs/promises';
 import { randomBytes } from 'node:crypto';
 import { gzipSync } from 'node:zlib';
 import { WebSocketServer } from 'ws';
@@ -20,12 +20,39 @@ const MATCH_TIME = Number(process.env.MATCH_SECONDS) || MATCH;
 const FILES = { '/': ['index.html', 'text/html'], '/app.js': ['app.js', 'text/javascript'], '/menu.js': ['menu.js', 'text/javascript'], '/render.js': ['render.js', 'text/javascript'], '/sound.js': ['sound.js', 'text/javascript'], '/sprites.js': ['sprites.js', 'text/javascript'], '/style.css': ['style.css', 'text/css'] };
 const rooms = new Map();
 
+// профили: сколько сыграно, побед, лучший счёт; хранятся в data/profiles.json
+const PROFILES = new URL('data/profiles.json', import.meta.url);
+let profiles = {};
+try { profiles = JSON.parse(await readFile(PROFILES, 'utf8')); } catch { profiles = {}; }
+async function record(room) {
+  if (room.recorded) return;
+  room.recorded = true;
+  for (const r of results(room.game)) {
+    const key = r.name.toLowerCase();
+    const p = profiles[key] ??= { name: r.name, games: 0, wins: 0, best: 0, total: 0 };
+    p.games++; p.total += r.score; p.best = Math.max(p.best, r.score);
+    if (r.win && room.game.colonies.length > 1) p.wins++;
+  }
+  try {
+    await mkdir(new URL('data/', import.meta.url), { recursive: true });
+    const tmp = new URL('data/profiles.tmp', import.meta.url);
+    await writeFile(tmp, JSON.stringify(profiles));
+    await rename(tmp, PROFILES);
+  } catch (e) { console.error('Профили не сохранены', e); }
+}
+const audio = new Map();
+
 const server = http.createServer(async (req, res) => {
   const url = req.url.split('?')[0];
   if (url === '/api/busy') {
     const busy = [...rooms.values()].some((r) => r.game && !r.over && r.players.some((p) => p.ws));
     res.writeHead(200, { 'content-type': 'application/json' });
     return res.end(JSON.stringify({ busy }));
+  }
+  if (url === '/api/top') {
+    const top = Object.values(profiles).sort((a, b) => b.wins - a.wins || b.best - a.best).slice(0, 10);
+    res.writeHead(200, { 'content-type': 'application/json', 'cache-control': 'no-store' });
+    return res.end(JSON.stringify(top));
   }
   if (url === '/api/rooms') {
     const list = [...rooms.values()].filter((r) => !r.over && r.players.some((p) => p.ws)).map((r) => ({
@@ -34,11 +61,12 @@ const server = http.createServer(async (req, res) => {
     res.writeHead(200, { 'content-type': 'application/json', 'cache-control': 'no-store' });
     return res.end(JSON.stringify(list));
   }
-  if (url === '/music.mp3') {
+  // звуки и музыка: только файлы вида /sfx/имя.mp3
+  if (/^\/sfx\/[a-z_]+\.mp3$/.test(url)) {
     try {
-      const body = await readFile(new URL('public/music.mp3', import.meta.url));
+      if (!audio.has(url)) audio.set(url, await readFile(new URL(`public${url}`, import.meta.url)));
       res.writeHead(200, { 'content-type': 'audio/mpeg', 'cache-control': 'max-age=86400' });
-      return res.end(body);
+      return res.end(audio.get(url));
     } catch { res.writeHead(404); return res.end(); }
   }
   const f = FILES[url];
@@ -76,6 +104,11 @@ function start(room) {
   room.game = new Game(room.players.map((p) => p.name), randomBytes(4).readUInt32LE());
   // для тестов можно начать с другого времени суток
   if (process.env.START_TIME) room.game.time = Number(process.env.START_TIME);
+  // для тестов: пожар у первой колонии
+  if (process.env.TEST_FIRE) {
+    const c = room.game.colonies[0];
+    room.game.igniteAround(c.spawn.x - 7, c.spawn.y - 5, 2, 1);
+  }
   // для тестов: сразу набег на первую колонию
   if (process.env.TEST_RAID) {
     const c = room.game.colonies[0];
@@ -128,10 +161,11 @@ function snapshot(room, i) {
   return {
     t: 's', time: r1(g.time), day: 1 + (Math.floor(g.time / DAY) % 10), season: SEASONS[g.season], night: g.night, hour: g.hour, temp: g.temp, weather: WEATHER[g.weather], sky: g.weather, tiles, items, lit, nopower,
     power: { prod: r1(c.power.prod), use: r1(c.power.use), stored: Math.round(c.power.stored), cap: c.power.cap },
-    stock: c.stock,
+    stock: c.stock, prosthetics: c.prosthetics,
+    fires: [...g.fires].flatMap(([k, f]) => [k, Math.round(f.heat * 10)]),
     mine: c.colonists.filter((p) => !p.dead).map((p) => ({
       ...unit(g, p, i),
-      drafted: p.drafted, weapon: WEAPONS[p.weapon].name, sick: p.sick > 0, injuries: p.injuries.map((w) => [w.part, Math.ceil(w.left)]),
+      drafted: p.drafted, weapon: WEAPONS[p.weapon].name, sick: p.sick > 0, injuries: p.injuries.map((w) => [w.part, w.lost ? -1 : w.prosthetic ? -2 : Math.ceil(w.left), w.tended ? 1 : 0]), sickTended: !!p.sickTended,
       state: p.state, past: p.past, trait: p.trait, skills: p.skills, prio: p.prio,
       food: p.food | 0, rest: p.rest | 0, fun: p.fun | 0, comfort: p.comfort | 0, mood: p.mood | 0, hp: p.hp | 0,
     })),
@@ -198,6 +232,7 @@ setInterval(() => {
       room.fx = [];
     }
     if (room.over) {
+      record(room);
       const res = results(g);
       room.players.forEach((p) => send(p.ws, { t: 'over', results: res }));
     }

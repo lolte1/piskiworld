@@ -2,6 +2,7 @@
 import { W, H, O, solid } from './world.js';
 import { findPath, walkable } from './path.js';
 import { DT } from './const.js';
+import { armor } from './climate.js';
 
 // melee: ближний бой; цена и станок — в crafts.js
 export const WEAPONS = {
@@ -78,6 +79,7 @@ export function damageBuilding(g, i, n) {
 
 export function hurt(g, c, p, n) {
   if (p.dead) return;
+  n *= 1 - armor(p);
   p.hp -= n;
   if (p.bot) { if (p.hp <= 0) g.kill(c, p, 'уничтожен'); return; }
   if (g.r() < 0.35 && p.injuries.length < 6) {

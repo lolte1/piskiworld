@@ -9,6 +9,7 @@ import { RECIPES } from './crafts.js';
 import { initItems, setItem, place, canPay, take, receive, setZone, setRoof, haulTargets, pickUp, putDown, dropCarry, itemOrder, tickItems, CARRY } from './items.js';
 import { initPower, tickPower, needsPower } from './power.js';
 import { tickFire, burnUnits, homeFires, igniteAround } from './fire.js';
+import { initClimate, tickClimate, tempAt, comfortRange, dress, CLOTHES } from './climate.js';
 import { has, lockedBy, pickTech, research, makeFactions, factionCommand, playerCommand, allied, tickDiplo } from './diplo.js';
 export { DT };
 export const DAY = 240, SEASON = 600;  // длина дня и сезона
@@ -55,6 +56,9 @@ export const BUILD = {
   gen: { o: O.GEN, cost: { metal: 25, parts: 2 }, work: 12 },
   battery: { o: O.BATTERY, cost: { metal: 15, parts: 3 }, work: 10 },
   lamp: { o: O.LAMP, cost: { metal: 3, parts: 1 }, work: 3 },
+  heater: { o: O.HEATER, cost: { metal: 15, parts: 2 }, work: 8 },
+  campfire: { o: O.CAMPFIRE, cost: { wood: 10 }, work: 4 },
+  tailor: { o: O.TAILOR, cost: { wood: 20, metal: 3 }, work: 10 },
   wire: { wire: 1, cost: { metal: 1 }, work: 1 },
   hwire: { wire: 2, cost: { metal: 2 }, work: 2 },
   wwire: { wire: 3, cost: { metal: 3 }, work: 3, water: true },
@@ -113,6 +117,7 @@ export class Game {
     this.fires = new Map();        // клетка -> { heat, burn }
     initItems(this);
     initPower(this);
+    initClimate(this);
     this.crops = new Map();        // клетка грядки -> сколько выросло, 0..1
     this.weather = 'clear';
     this.nextWeather = 90;
@@ -124,7 +129,7 @@ export class Game {
       const cells = [];
       for (let dy = 2; dy <= 4; dy++) for (let dx = -2; dx <= 1; dx++) cells.push((c.spawn.y + dy) * W + c.spawn.x + dx);
       setZone(this, c, cells, true);
-      receive(this, c, { wood: 80, stone: 30, metal: 20, parts: 4, raw: 12, meal: 10 });
+      receive(this, c, { wood: 80, stone: 30, metal: 20, parts: 4, cloth: 6, raw: 12, meal: 10 });
     }
     for (let k = 0; k < 60; k++) this.spawnAnimal();
   }
@@ -133,7 +138,7 @@ export class Game {
     const s = SPAWNS[at];
     const c = {
       id: i, name, spawn: s, colonists: [],
-      stock: { wood: 0, stone: 0, metal: 0, parts: 0, scrap: 0, raw: 0, meal: 0, coins: 20 }, zoneCells: new Set(), power: { prod: 0, use: 0, stored: 0, cap: 0 },
+      stock: { wood: 0, stone: 0, metal: 0, parts: 0, scrap: 0, cloth: 0, raw: 0, meal: 0, coins: 20 }, clothes: [], zoneCells: new Set(), power: { prod: 0, use: 0, stored: 0, cap: 0 },
       tech: { done: new Set(), current: null, points: {} }, proposals: new Set(), drones: 0, prosthetics: 0,
       crafts: [], weapons: [], nextEvent: 240 + i * 7, frost: 0, flare: 0, caravan: 0,
       jobs: new Map(),                 // клетка -> {type, kind?, done, by}
@@ -378,6 +383,7 @@ export class Game {
     if (step % 10 === 7) tickFire(this);
     tickDiplo(this);
     if (step % 10 === 5) { tickPower(this); tickItems(this); }
+    if (step % 50 === 3) tickClimate(this);
     if (step % 10 === 0) this.grow();
     if (step % 100 === 0) {
       if (this.animals.length < 60) this.spawnAnimal();
@@ -412,6 +418,7 @@ export class Game {
     const alive = c.colonists.filter((p) => !p.dead && !p.prisoner && !p.bot).length;
     tickStory(this, c);
     this.arm(c);
+    dress(this, c);
     if (this.time >= c.nextArrival) {
       c.nextArrival = this.time + 300;
       const beds = c.places.get(O.BED)?.size ?? 0;
@@ -488,10 +495,18 @@ export class Game {
     if (!sleeping) p.rest = clamp(p.rest - DT * 0.3 * (tr.tired ?? 1) * (this.night ? 1.6 : 1));
     p.fun = clamp(p.fun - DT * 0.15);
     const outside = !this.isRoofed(p.x, p.y);
-    const harsh = outside && (this.temp < 0 || this.weather === 'rain' || this.weather === 'storm' || this.weather === 'snow');
-    p.comfort = clamp(p.comfort - DT * (harsh ? 0.35 : 0.12));
+    const wet = outside && (this.weather === 'rain' || this.weather === 'storm' || this.weather === 'snow');
+    if (step % 10 === p.id % 10) {
+      p.temp = tempAt(this, p.x, p.y);
+      const [lo, hi] = comfortRange(p);
+      p.cold = p.temp < lo - 12 ? 2 : p.temp < lo ? 1 : 0;
+      p.hot = p.temp > hi ? 1 : 0;
+    }
+    p.comfort = clamp(p.comfort - DT * (0.12 + (wet ? 0.2 : 0) + (p.cold ? 0.3 : 0) + (p.hot ? 0.25 : 0)));
+    // сильный холод: переохлаждение
+    if (p.cold === 2) { p.hp -= DT * 0.05; if (p.hp <= 0) return this.kill(c, p, 'замёрз насмерть'); }
     // непогребённые свои рядом давят на настроение
-    if (step % 20 === p.id % 20) p.grief = [...this.items].some(([i, it]) => it.r === 'corpse' && it.colony === c.id && Math.hypot((i % W) - p.x, ((i / W) | 0) - p.y) < 10) ? 1 : 0;    const target = clamp((p.food + p.rest + p.fun + p.comfort) / 4 + 10 + tr.mood - (this.season === 3 ? 8 : 0) - (p.grief ? 15 : 0));
+    if (step % 20 === p.id % 20) p.grief = [...this.items].some(([i, it]) => it.r === 'corpse' && it.colony === c.id && Math.hypot((i % W) - p.x, ((i / W) | 0) - p.y) < 10) ? 1 : 0;    const target = clamp((p.food + p.rest + p.fun + p.comfort) / 4 + 10 + tr.mood - (this.season === 3 ? 4 : 0) - (p.grief ? 15 : 0) - (p.cold ? 8 : 0));
     p.mood += (target - p.mood) * DT * 0.05;
     if (p.food <= 0) p.hp -= DT * 1.5;
     else if (p.hp < 100 && p.food > 30) p.hp = clamp(p.hp + DT * 0.4);
@@ -587,6 +602,24 @@ export class Game {
       p.job = { type: 'sleep', at: -1, label: 'спит' };
       p.state = 'спит';
       return;
+    }
+    // мёрзнет: к горящему костру или в тёплую комнату
+    if (p.cold && !(p.warmUntil > this.time)) {
+      const lo = comfortRange(p)[0];
+      let best = -1, bd = 40;
+      for (const i of c.places.get(O.CAMPFIRE) || []) {
+        if (!(this.fuel.get(i) > 0)) continue;
+        const d = Math.abs((i % W) - p.x) + Math.abs(((i / W) | 0) - p.y);
+        if (d < bd) { bd = d; best = i; }
+      }
+      if (best < 0) for (let i = 0; i < W * H; i += 1) {
+        const r = this.roomOf[i];
+        if (r < 0 || this.rooms[r].temp < lo || this.roof[i] !== c.id) continue;
+        const d = Math.abs((i % W) - p.x) + Math.abs(((i / W) | 0) - p.y);
+        if (d < bd) { bd = d; best = i; }
+      }
+      p.warmUntil = this.time + 20;
+      if (best >= 0 && this.go(c, p, { type: 'warm', at: best, label: 'греется' }, true)) return;
     }
     if (p.fun < 30) {
       let best = -1, bd = 1e9;
@@ -747,7 +780,7 @@ export class Game {
     const finish = () => this.drop(c, p);
     if (j.type === 'sleep') {
       p.rest = clamp(p.rest + DT * (j.bed ? 3 : 1.8));
-      p.comfort = clamp(p.comfort + DT * (j.bed ? 1.5 : -0.3) + (this.isRoofed(p.x, p.y) ? 0 : -DT * 0.5));
+      p.comfort = clamp(p.comfort + DT * (j.bed ? 1.5 : -0.3) + (this.isRoofed(p.x, p.y) ? 0 : -DT * 0.5) - (p.cold ? DT * 0.6 : 0));
       if (p.rest >= 99 || (!this.night && p.rest > 85) || p.food < 15) finish();
       return;
     }
@@ -757,6 +790,10 @@ export class Game {
       else if (c.stock.raw > 0) { take(this, c, { raw: 1 }); p.food = clamp(p.food + 30); p.mood = clamp(p.mood - 4); }
       if (j.table) p.comfort = clamp(p.comfort + 30);
       return finish();
+    }
+    if (j.type === 'warm') {
+      if (!p.cold || p.timer > 25) finish();
+      return;
     }
     if (j.type === 'play') {
       const o = this.obj[j.at];
@@ -784,7 +821,8 @@ export class Game {
       c.crafts.splice(c.crafts.indexOf(craft), 1);
       if (rec.unit) { const d = this.addBot(c, 'drone'); this.say(c, `Собран ${d.name}`); }
       else if (rec.prosthesis) { c.prosthetics++; this.say(c, 'Готов протез'); }
-      else if (!rec.out && !rec.prosthesis) { c.weapons.push(craft.kind); this.say(c, `Готово: ${rec.name}`); }
+      else if (rec.clothes) { c.clothes.push(craft.kind); this.say(c, `Готово: ${rec.name}`); }
+      else if (!rec.out && !rec.prosthesis && !rec.clothes) { c.weapons.push(craft.kind); this.say(c, `Готово: ${rec.name}`); }
       this.fx.push(['done', j.at % W, (j.at / W) | 0, 'craft']);
       this.gain(p, 'craft');
       return finish();
@@ -860,7 +898,7 @@ export class Game {
       if (!a || Math.hypot(a.x - p.x, a.y - p.y) > 2.5) return finish();
       if (p.timer * speed < 4) return;
       this.animals.splice(this.animals.indexOf(a), 1);
-      place(this, 'raw', 8, a.x, a.y, c.id); this.gain(p, 'hunt');
+      place(this, 'raw', 8, a.x, a.y, c.id); place(this, 'cloth', 4, a.x, a.y, c.id); this.gain(p, 'hunt');
       return finish();
     }
     // работы по клетке

@@ -1,6 +1,6 @@
 import assert from 'node:assert';
 import { Game, DT } from '../game/sim.js';
-import { ARTIFACT_AT, results } from '../game/diplo.js';
+import { ARTIFACT_AT, results, FACTION_KINDS } from '../game/diplo.js';
 import { W, O } from '../game/world.js';
 
 const run = (g, s) => { for (let n = 0; n < s / DT; n++) { g.tick(); g.changed.clear(); g.shots = []; } };
@@ -56,7 +56,7 @@ const guild = g.factions[0];
 c.stock.coins = 200;
 for (let k = 0; k < 7; k++) g.command(0, { t: 'fgift', f: 0, res: 'coins' });
 assert(guild.rel[0] >= 60, `отношения ${guild.rel[0]}`);
-g.command(0, { t: 'ftrade', f: 0, offer: 5 });
+g.command(0, { t: 'ftrade', f: 0, offer: FACTION_KINDS.traders.offers.findIndex((o) => o.weapon === 'rifle') });
 assert(c.weapons.includes('rifle'));
 g.command(0, { t: 'fhelp', f: 0 });
 assert.equal(c.colonists.filter((p) => p.bot === 'merc').length, 3);

@@ -53,6 +53,7 @@ export const FACTION_KINDS = {
       { text: 'Продать 30 дерева за 12 монет', give: { wood: 30 }, get: { coins: 12 } },
       { text: 'Купить 15 металла за 25 монет', give: { coins: 25 }, get: { metal: 15 } },
       { text: 'Купить 5 компонентов за 20 монет', give: { coins: 20 }, get: { parts: 5 } },
+      { text: 'Купить 12 ткани за 15 монет', give: { coins: 15 }, get: { cloth: 12 } },
       { text: 'Продать 20 металлолома за 10 монет', give: { scrap: 20 }, get: { coins: 10 } },
       { text: 'Купить винтовку за 50 монет', give: { coins: 50 }, weapon: 'rifle' },
       { text: 'Купить лазер за 110 монет', give: { coins: 110 }, weapon: 'laser' },
@@ -65,6 +66,7 @@ export const FACTION_KINDS = {
       { text: 'Продать 20 камня за 8 монет', give: { stone: 20 }, get: { coins: 8 } },
       { text: 'Купить 10 сырой еды за 6 монет', give: { coins: 6 }, get: { raw: 10 } },
       { text: 'Купить 6 блюд за 10 монет', give: { coins: 10 }, get: { meal: 6 } },
+      { text: 'Купить 8 ткани за 8 монет', give: { coins: 8 }, get: { cloth: 8 } },
     ],
   },
   raiders: {
@@ -171,7 +173,7 @@ export function playerCommand(g, c, m) {
     g.say(c, `Передано ${k.name}: ${RES_NAME[m.res]} ${n}`);
   }
 }
-export const RES_NAME = { wood: 'дерево', stone: 'камень', metal: 'металл', parts: 'компоненты', scrap: 'металлолом', raw: 'сырая еда', meal: 'блюда', coins: 'монеты' };
+export const RES_NAME = { wood: 'дерево', stone: 'камень', metal: 'металл', parts: 'компоненты', scrap: 'металлолом', cloth: 'ткань', raw: 'сырая еда', meal: 'блюда', coins: 'монеты' };
 
 // ---------- артефакт: Клинок предтеч, сильнейшее оружие ближнего боя ----------
 export const ARTIFACT_AT = 2400;

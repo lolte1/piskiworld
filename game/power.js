@@ -3,7 +3,7 @@ import { W, H, O } from './world.js';
 
 // выработка и потребление в условных единицах
 export const PRODUCERS = new Set([O.SOLAR, O.WIND, O.GEN]);
-export const USE = { [O.LAMP]: 0.1, [O.ESTOVE]: 0.5, [O.TV]: 0.3, [O.TURRET]: 0.4, [O.FORGE3]: 0.8 };
+export const USE = { [O.HEATER]: 0.6, [O.LAMP]: 0.1, [O.ESTOVE]: 0.5, [O.TV]: 0.3, [O.TURRET]: 0.4, [O.FORGE3]: 0.8 };
 const BATTERY_CAP = 100;
 const SUN = { clear: 1, clouds: 0.6, rain: 0.4, storm: 0.3, fog: 0.5, snow: 0.4 };
 

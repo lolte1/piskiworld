@@ -10,7 +10,8 @@ import { OFFERS, EVENTS } from './game/events.js';
 import { TECH, FACTION_KINDS, canTrade, allied, results, ARTIFACT_AT, NEEDS_TECH } from './game/diplo.js';
 import { RECIPES, BENCH_NAME } from './game/crafts.js';
 import { needsPower } from './game/power.js';
-const ITEM_R = ['', 'wood', 'stone', 'metal', 'parts', 'scrap', 'raw', 'meal', 'corpse'];
+const ITEM_R = ['', 'wood', 'stone', 'metal', 'parts', 'scrap', 'raw', 'meal', 'corpse', 'cloth'];
+import { CLOTHES } from './game/climate.js';
 import { BUILD } from './game/sim.js';
 const TECH_LIST = Object.entries(TECH).map(([id, t]) => ({ id, name: t.name, cost: t.cost, need: t.need, text: t.text }));
 
@@ -153,6 +154,7 @@ function snapshot(room, i) {
   // свет: все запитанные лампы; свои приборы без тока
   const lit = [], nopower = [];
   for (const k of g.colonies) for (const o of [O.LAMP]) for (const j of k.places.get(o) || []) if (g.powered[j]) lit.push(j);
+  for (const k of g.colonies) for (const j of k.places.get(O.CAMPFIRE) || []) if ((g.fuel.get(j) || 0) > 0) lit.push(j);
   for (const [o, set] of c.places) if (needsPower(o)) for (const j of set) if (!g.powered[j]) nopower.push(j);
   const progress = (j) => {
     const need = j.type === 'build' ? BUILD[j.kind].work : j.type === 'gather' || j.type === 'harvest' ? 3 : j.type === 'remove' ? 2 : 6;
@@ -173,6 +175,7 @@ function snapshot(room, i) {
     mine: c.colonists.filter((p) => !p.dead).map((p) => ({
       ...unit(g, p, i),
       drafted: p.drafted, weapon: WEAPONS[p.weapon].name, sick: p.sick > 0, injuries: p.injuries.map((w) => [w.part, w.lost ? -1 : w.prosthetic ? -2 : Math.ceil(w.left), w.tended ? 1 : 0]), sickTended: !!p.sickTended,
+      temp: p.temp ?? null, cold: p.cold || 0, hot: p.hot || 0, wear: Object.values(p.wear || {}).map((k) => CLOTHES[k].name),
       state: p.state, past: p.past, trait: p.trait, skills: p.skills, prio: p.prio,
       food: p.food | 0, rest: p.rest | 0, fun: p.fun | 0, comfort: p.comfort | 0, mood: p.mood | 0, hp: p.hp | 0,
     })),
@@ -191,7 +194,7 @@ function snapshot(room, i) {
     })),
     artifact: g.artifact ? { x: r1(g.artifact.x), y: r1(g.artifact.y), colony: g.artifact.colony } : { in: Math.max(0, Math.ceil(ARTIFACT_AT - g.time)) },
     crafts: c.crafts.map((k) => ({ id: k.id, kind: k.kind, p: Math.round(Math.min(1, k.done / RECIPES[k.kind].work) * 100) })),
-    weapons: c.weapons.map((k) => WEAPONS[k].name),
+    weapons: c.weapons.map((k) => WEAPONS[k].name), clothes: c.clothes.map((k) => CLOTHES[k].name),
     offers: c.caravan > g.time ? OFFERS.map((o) => o.text) : [], caravan: Math.max(0, Math.ceil(c.caravan - g.time)),
     animals: g.animals.map((a) => ({ id: a.id, x: r1(a.x), y: r1(a.y), m: a.hunter === i ? 1 : 0 })),
     jobs: [...c.jobs].map(([k, j]) => [k, j.type, j.kind || '', progress(j), supplied(j)]),

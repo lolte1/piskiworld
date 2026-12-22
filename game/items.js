@@ -3,7 +3,7 @@ import { W, H, T, O, solid } from './world.js';
 
 export const STACK = 75;
 export const CARRY = 50;
-export const PHYSICAL = ['wood', 'stone', 'metal', 'parts', 'scrap', 'raw', 'meal'];
+export const PHYSICAL = ['wood', 'stone', 'metal', 'parts', 'scrap', 'cloth', 'raw', 'meal'];
 const FLOORS = new Set([0, O.FLOOR, O.TILE, O.MFLOOR]);
 
 export function initItems(g) {

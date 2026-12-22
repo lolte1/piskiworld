@@ -3,7 +3,7 @@ import { Renderer, effect, shot, EXTRA, ITEM_R } from './render.js';
 import { play, playFx, playShot, setCamera, setWorld, setVolume, getVolume, gameMusic, toggleMusic, musicEnabled } from './sound.js';
 import { stopMenuMusic } from './menu.js';
 
-const VERSION = { n: 8, note: 'материалы носят на стройку' };
+const VERSION = { n: 9, note: 'комнаты, температура и одежда' };
 const $ = (id) => document.getElementById(id);
 const el = (tag, text, cls) => {
   const e = document.createElement(tag);
@@ -19,35 +19,37 @@ const BNAME = {
   game: 'Игровой стол', horseshoe: 'Подкова', tv: 'Телевизор', workshop: 'Верстак', forge1: 'Кузня I', forge2: 'Кузня II', forge3: 'Кузня III',
   recycler: 'Станок переработки', bench: 'Стол исследований', sandbag: 'Баррикада', trap: 'Ловушка', mine_: 'Мина', turret: 'Турель', cannon: 'Пушка',
   solar: 'Солнечная панель', wind: 'Ветряк', gen: 'Дровяной генератор', battery: 'Аккумулятор', lamp: 'Лампа', wire: 'Провод', hwire: 'Скрытый провод', wwire: 'Подводный провод',
+  campfire: 'Костёр', heater: 'Обогреватель', tailor: 'Швейный стол',
   cancel: 'Отменить', mark: 'Добыть', remove: 'Снести', hunt: 'Охота', haul: 'Перенести', forbid: 'Запретить', allow: 'Разрешить',
   zone: 'Склад', unzone: 'Убрать склад', roof: 'Крыша', unroof: 'Убрать крышу',
 };
 const DESC = {
   stove: 'тратит дерево', estove: 'нужен ток', solar: 'ток днём', wind: 'ток всегда, в грозу больше', gen: 'ток, сжигает дерево', battery: 'запасает ток',
   lamp: 'свет ночью, нужен ток', hwire: 'можно класть под постройки', wwire: 'только по воде', turret: 'нужен ток', tv: 'нужен ток', forge3: 'нужен ток',
+  campfire: 'греет комнату, жжёт дерево', heater: 'греет комнату, нужен ток', tailor: 'куртки и парки из ткани',
   mark: 'рубить, копать, собирать ягоды', haul: 'отнести на склад в первую очередь', grave: 'для погибших',
 };
 const ARCH = {
   'Приказы': ['cancel', 'mark', 'remove', 'hunt', 'haul', 'forbid', 'allow'],
   'Защита': ['sandbag', 'trap', 'mine_', 'turret', 'cannon'],
-  'Электричество': ['solar', 'wind', 'gen', 'battery', 'lamp', 'wire', 'hwire', 'wwire'],
+  'Электричество': ['solar', 'wind', 'gen', 'battery', 'lamp', 'heater', 'wire', 'hwire', 'wwire'],
   'Области': ['zone', 'unzone', 'farm', 'roof', 'unroof'],
   'Постройка': ['wall', 'swall', 'door'],
   'Покрытия': ['floor', 'tile', 'mfloor'],
   'Развлечения': ['game', 'horseshoe', 'tv'],
-  'Производство': ['workshop', 'forge1', 'forge2', 'forge3', 'recycler', 'bench', 'stove', 'estove'],
-  'Разное': ['bed', 'table', 'torch', 'grave'],
+  'Производство': ['workshop', 'tailor', 'forge1', 'forge2', 'forge3', 'recycler', 'bench', 'stove', 'estove'],
+  'Разное': ['bed', 'table', 'torch', 'campfire', 'grave'],
 };
 const ORDERS = new Set(['cancel', 'mark', 'remove', 'hunt', 'haul', 'forbid', 'allow', 'zone', 'unzone', 'roof', 'unroof']);
 const OUTLINE = new Set(['wall', 'swall']);
 const LINE = new Set(['wire', 'hwire', 'wwire']);
-const ELECTRIC = new Set([23, 35, 37, 38, 39, 40, 41, 42, 43]);
+const ELECTRIC = new Set([23, 35, 37, 38, 39, 40, 41, 42, 43, 50]);
 const WORKS = { doctor: 'Лечение', build: 'Стройка', chop: 'Рубка', mine: 'Копка', farm: 'Урожай', cook: 'Готовка', hunt: 'Охота', craft: 'Ремесло', research: 'Наука', haul: 'Переноска' };
 const SKILLS = { ...WORKS, fight: 'Бой' };
 delete SKILLS.haul;
-const RES = [['wood', 'Дерево'], ['stone', 'Камень'], ['metal', 'Металл'], ['parts', 'Компоненты'], ['scrap', 'Металлолом'], ['raw', 'Сырая еда'], ['meal', 'Блюда'], ['coins', 'Монеты']];
+const RES = [['wood', 'Дерево'], ['stone', 'Камень'], ['metal', 'Металл'], ['parts', 'Компоненты'], ['scrap', 'Металлолом'], ['cloth', 'Ткань'], ['raw', 'Сырая еда'], ['meal', 'Блюда'], ['coins', 'Монеты']];
 const RES_NAMES = Object.fromEntries(RES.map(([k, v]) => [k, v.toLowerCase()]));
-const COST_NAME = { wood: 'дерева', stone: 'камня', metal: 'металла', parts: 'комп.', scrap: 'лома', raw: 'еды', meal: 'блюд', coins: 'монет' };
+const COST_NAME = { wood: 'дерева', stone: 'камня', metal: 'металла', parts: 'комп.', scrap: 'лома', cloth: 'ткани', raw: 'еды', meal: 'блюд', coins: 'монет' };
 const costText = (cost) => Object.entries(cost || {}).map(([r, n]) => `${n} ${COST_NAME[r]}`).join(', ') || 'бесплатно';
 
 // значки для приказов, областей и проводов
@@ -357,6 +359,7 @@ function alerts() {
   for (const p of people) if (p.downed) add(`${p.name} ранен и лежит`, true, p);
   for (const p of people) if (p.state === 'нервный срыв') add(`${p.name}: нервный срыв`, true, p);
   for (const p of people) if (p.food < 10) add(`${p.name} голодает`, true, p);
+  for (const p of people) if (p.cold) add(`${p.name} ${p.cold === 2 ? 'замерзает' : 'мёрзнет'}`, p.cold === 2, p);
   for (const p of people) if (p.injuries.some((w) => w[1] > 0 && !w[2])) add(`${p.name}: кровотечение`, true, p);
   let fire = null;
   for (const i of world.fires.keys()) { const x = i % W, y = Math.floor(i / W); if (Math.hypot(x - st.mine[0]?.x, y - st.mine[0]?.y) < 30 || world.owner[i] === me) { fire = { x, y }; break; } }
@@ -427,10 +430,11 @@ function card() {
   const body = box.querySelector('.body');
   if (p.bot) body.replaceChildren(el('div', p.past), line('Оружие', p.weapon), line('Занятие', p.state), bar('Прочность', p.hp));
   else if (cardTab === 'Персона') {
-    body.replaceChildren(el('div', p.past), line('Черта', p.trait), line('Оружие', p.weapon), line('Занятие', p.state),
+    body.replaceChildren(el('div', p.past), line('Черта', p.trait), line('Оружие', p.weapon), line('Одежда', p.wear.join(', ') || 'нет'), line('Занятие', p.state),
       ...Object.entries(SKILLS).map(([k, label]) => line(label, p.skills[k])));
   } else if (cardTab === 'Нужды') {
-    body.replaceChildren(bar('Сытость', p.food), bar('Бодрость', p.rest), bar('Досуг', p.fun), bar('Комфорт', p.comfort), bar('Настроение', p.mood));
+    body.replaceChildren(bar('Сытость', p.food), bar('Бодрость', p.rest), bar('Досуг', p.fun), bar('Комфорт', p.comfort), bar('Настроение', p.mood),
+      line('Температура', p.temp == null ? '—' : `${p.temp}°${p.cold === 2 ? ', замерзает' : p.cold ? ', холодно' : p.hot ? ', жарко' : ''}`));
   } else {
     const wounds = p.injuries.map(([part, left, tended]) => line(part[0].toUpperCase() + part.slice(1), left === -1 ? 'потеряна' : left === -2 ? 'протез' : `рана${tended ? ', перевязана' : ', кровоточит'} (${left} с)`));
     if (p.sick) wounds.push(line('Болезнь', p.sickTended ? 'лечится' : 'без лечения'));
@@ -472,7 +476,7 @@ const confirmThen = (fn) => (e) => {
 const BENCH_TECH = { 33: 'smith', 34: 'gunsmith', 35: 'laser' };
 function lists() {
   if (!['Производство', 'Наука', 'Фракции'].includes(tab)) return;
-  const key = JSON.stringify(tab === 'Производство' ? [st.crafts, st.weapons, st.tech.done, st.prosthetics] : tab === 'Наука' ? st.tech : [st.wars, st.offers, st.caravan, st.factions]);
+  const key = JSON.stringify(tab === 'Производство' ? [st.crafts, st.weapons, st.tech.done, st.prosthetics, st.clothes] : tab === 'Наука' ? st.tech : [st.wars, st.offers, st.caravan, st.factions]);
   if (key === listKey) return;
   listKey = key;
   const done = new Set(st.tech.done);
@@ -503,6 +507,7 @@ function lists() {
       out.push(entry(label, ['Убрать', () => send({ t: 'uncraft', id: k.id })]));
     }
     out.push(el('div', 'Оружие на складе', 'sect'), el('small', st.weapons.join(', ') || 'пусто'));
+    out.push(el('div', 'Одежда на складе', 'sect'), el('small', st.clothes.join(', ') || 'пусто'));
     out.push(el('div', 'Протезы', 'sect'), el('small', st.prosthetics ? `готово: ${st.prosthetics}, врач поставит сам` : 'нет'));
     $('list').replaceChildren(...out);
   } else if (tab === 'Наука') {

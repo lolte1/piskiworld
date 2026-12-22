@@ -2,9 +2,9 @@
 import { S, GROUND, OBJ, TREES, LIFT, FLAT, BLOCKS, COLORS, FOE, FOE_SIZE, ANIMAL, TOOL, WEAPON, ARROW, ARTIFACT, ZZZ, ICON, ORDER_ICON, person, drone } from './sprites.js';
 
 const T_WATER = 5, T_MOUNTAIN = 6, T_SNOW = 3;
-const O = { TREE: 1, BUSH: 2, ROCK: 3, ORE: 4, WALL: 10, DOOR: 11, FLOOR: 12, BED: 13, STOVE: 15, FARM: 16, TORCH: 18, SWALL: 19, TRAP: 21, MINE: 22, TURRET: 23, CANNON: 24, CROP: 26, HUT: 27, FIRE: 28, SCRAP: 30, FORGE1: 33, FORGE3: 35, SOLAR: 37, WIND: 38, GEN: 39, BATTERY: 40, LAMP: 41, ESTOVE: 42, TV: 43, HORSESHOE: 44, GRAVE: 45, GRAVE_FULL: 46, TILE: 47, MFLOOR: 48 };
-export const ITEM_R = ['', 'wood', 'stone', 'metal', 'parts', 'scrap', 'raw', 'meal', 'corpse'];
-const TALL_SHADOW = new Set([O.TREE, O.TURRET, O.CANNON, O.TORCH, O.SOLAR, O.WIND, O.GEN, O.BATTERY, O.LAMP]);
+const O = { TREE: 1, BUSH: 2, ROCK: 3, ORE: 4, WALL: 10, DOOR: 11, FLOOR: 12, BED: 13, STOVE: 15, FARM: 16, TORCH: 18, SWALL: 19, TRAP: 21, MINE: 22, TURRET: 23, CANNON: 24, CROP: 26, HUT: 27, FIRE: 28, SCRAP: 30, FORGE1: 33, FORGE3: 35, SOLAR: 37, WIND: 38, GEN: 39, BATTERY: 40, LAMP: 41, ESTOVE: 42, TV: 43, HORSESHOE: 44, GRAVE: 45, GRAVE_FULL: 46, TILE: 47, MFLOOR: 48, CAMPFIRE: 49, HEATER: 50, TAILOR: 51 };
+export const ITEM_R = ['', 'wood', 'stone', 'metal', 'parts', 'scrap', 'raw', 'meal', 'corpse', 'cloth'];
+const TALL_SHADOW = new Set([O.TREE, O.TURRET, O.CANNON, O.TORCH, O.SOLAR, O.WIND, O.GEN, O.BATTERY, O.LAMP, O.HEATER]);
 
 // ---------- спрайты, которые проще нарисовать здесь ----------
 function canvas(w, h, draw) {
@@ -25,6 +25,9 @@ export const EXTRA = {
   [O.HORSESHOE]: canvas(16, 16, (px) => { px(7, 3, 2, 9, '#7a5432'); px(4, 12, 8, 2, '#6b4a2b'); px(10, 6, 4, 1, '#9aa3ad'); px(10, 9, 4, 1, '#9aa3ad'); px(13, 6, 1, 4, '#9aa3ad'); }),
   [O.GRAVE]: canvas(16, 16, (px) => { px(3, 2, 10, 13, '#4a3626'); px(4, 3, 8, 11, '#2b1d10'); }),
   [O.GRAVE_FULL]: canvas(16, 20, (px) => { px(3, 6, 10, 13, '#6b4a2b'); px(3, 6, 10, 2, '#8a5f38'); px(6, 0, 4, 9, '#9aa3ad'); px(4, 2, 8, 2, '#9aa3ad'); px(6, 0, 4, 1, '#cfd3d8'); }),
+  [O.CAMPFIRE]: canvas(16, 16, (px) => { for (let a = 0; a < 8; a++) { const t = (a / 8) * Math.PI * 2; px(7 + Math.cos(t) * 6, 9 + Math.sin(t) * 4, 3, 2, '#6d6a66'); } px(4, 9, 8, 2, '#5e3f24'); px(6, 7, 4, 4, '#3a2a1e'); }),
+  [O.HEATER]: canvas(16, 20, (px) => { px(2, 4, 12, 15, '#9aa3ad'); px(2, 4, 12, 2, '#c9d1da'); for (let y = 8; y < 17; y += 3) px(4, y, 8, 1, '#e8742c'); px(12, 2, 2, 3, '#55595f'); }),
+  [O.TAILOR]: canvas(16, 20, (px) => { px(0, 7, 16, 8, '#7a5634'); px(0, 7, 16, 2, '#a97746'); px(1, 15, 2, 5, '#5e3f24'); px(13, 15, 2, 5, '#5e3f24'); px(3, 3, 6, 4, '#c9b08a'); px(10, 2, 2, 6, '#9aa3ad'); px(9, 4, 4, 1, '#cfd3d8'); }),
   [O.TILE]: canvas(16, 16, (px) => { px(0, 0, 16, 16, '#8f8a82'); for (const [x, y] of [[0, 0], [8, 8], [8, 0], [0, 8]]) { px(x + 1, y + 1, 6, 6, (x + y) % 16 ? '#a29c93' : '#99938a'); } }),
   [O.MFLOOR]: canvas(16, 16, (px) => { px(0, 0, 16, 16, '#6c747e'); for (let i = 0; i < 16; i += 4) px(i, 0, 1, 16, '#5b626b'); px(0, 0, 16, 1, '#87909b'); for (const x of [2, 10]) px(x, 6, 2, 2, '#9aa3ad'); }),
 };
@@ -400,6 +403,15 @@ export class Renderer {
         for (let k = 0; k < 3; k++) { g.fillStyle = k ? '#e8742c' : '#f6c343'; g.fillRect(fx - (2 - k) * view.z, fy - (4 + Math.sin(t * 12 + k) * 1.5) * view.z + k * view.z, (4 - k) * view.z, (5 - k) * view.z); }
       }
     }
+    if (o === O.CAMPFIRE && st.lit.includes(i)) {
+      for (let k = 0; k < 5; k++) {
+        const h = (3 + (Math.sin(t * 9 + k * 1.7) + 1) * 2.5) * view.z;
+        g.fillStyle = k % 3 ? '#e8742c' : '#f6c343';
+        g.fillRect(SX(x) + (5 + k * 1.4) * view.z, SY(y) + 9 * view.z - h, view.z * 1.5, h);
+      }
+      if (Math.random() < 0.06) puff(x, y - 0.4, 1, '#6a655d', { v: 0.3, up: 1, g: -1, life: 1.6, s: 2 });
+    }
+    if (o === O.HEATER && !st.nopower.includes(i)) { g.fillStyle = `rgba(255,140,60,${0.25 + Math.sin(t * 3) * 0.1})`; g.fillRect(SX(x) + 3 * view.z, SY(y) + s - 13 * view.z, 10 * view.z, 9 * view.z); }
     if (o === O.TV && !st.nopower.includes(i)) { g.fillStyle = `rgba(${120 + Math.sin(t * 7) * 60},${180 + Math.sin(t * 5) * 50},255,.8)`; g.fillRect(SX(x) + 2 * view.z, SY(y) + s - 16 * view.z, 12 * view.z, 9 * view.z); }
     if (o === O.GEN && !st.nopower.includes(i) && Math.random() < 0.08) puff(x + 0.3, y - 1, 1, '#6a655d', { v: 0.4, up: 1, g: -1, life: 1.4, s: 2 });
     if ((o === O.STOVE || o === O.FORGE1) && Math.random() < 0.05) puff(x + 0.3, y - 0.9, 1, '#8a8478', { v: 0.3, up: 1, g: -1, life: 1.4, s: 2 });
@@ -637,6 +649,8 @@ export class Renderer {
       if (o === O.TORCH) srcs.push([x, y - 1, 5 + Math.sin(t * 9 + x) * 0.3, '255,170,80']);
       else if (o === O.FIRE) srcs.push([x, y, 6.5 + Math.sin(t * 7 + y) * 0.4, '255,160,70']);
       else if (o === O.LAMP && st.lit.includes(i)) srcs.push([x, y - 1, 6.5, '255,245,210']);
+      else if (o === O.CAMPFIRE && st.lit.includes(i)) srcs.push([x, y, 5 + Math.sin(t * 8 + x) * 0.3, '255,160,70']);
+      else if (o === O.HEATER && !st.nopower.includes(i)) srcs.push([x, y, 1.8, '255,140,60']);
       else if (o === O.STOVE || o === O.FORGE1) srcs.push([x, y, 2.2, '255,150,60']);
       else if (o === O.TV && !st.nopower.includes(i)) srcs.push([x, y, 2.5, '150,200,255']);
       else if (o === O.HUT && x % 3 === 0) srcs.push([x, y, 1.5, '255,190,110']);
